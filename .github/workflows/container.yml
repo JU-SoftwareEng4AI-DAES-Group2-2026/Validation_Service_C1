@@ -11,6 +11,9 @@ on:
     tags:
       - v*
   workflow_dispatch:
+  #pull_request: should only run on main
+  # This creates an environment variable called `IMAGE_NAME ` with the value `ghtoken_product_demo`.
+  # Pull requests run validation only; publishing is still skipped for PRs.
   pull_request:
 env:
   IMAGE_NAME: validation-service
