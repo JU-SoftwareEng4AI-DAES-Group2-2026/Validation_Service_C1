@@ -1,0 +1,15 @@
+# Only send the files needed by the image targets to Docker.
+*
+!Dockerfile
+!pyproject.toml
+!uv.lock
+!README.md
+!src/
+!src/**
+!tools/
+!tools/**
+!test/
+!test/**
+!predictive_maintenance_data.parquet
+**/__pycache__/
+**/*.pyc

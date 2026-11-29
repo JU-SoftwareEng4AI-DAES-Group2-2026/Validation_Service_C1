@@ -1,0 +1,28 @@
+name: validation-service-c1
+
+services:
+  validation-service:
+    image: validation-service:local
+    build:
+      context: .
+      target: service
+    ports:
+      - "${C1_PORT:-8000}:8000"
+    init: true
+    restart: unless-stopped
+
+  # Optional year-3 dataset replay. Wait for the API, then send chunks over
+  # the Compose network using the service name instead of localhost.
+  chunk-sender:
+    image: validation-service-replay:local
+    build:
+      context: .
+      target: replay
+    profiles: [demo]
+    depends_on:
+      validation-service:
+        condition: service_healthy
+    init: true
+    restart: "no"
+    healthcheck:
+      disable: true

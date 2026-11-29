@@ -2,6 +2,12 @@
 
 ## Running the service
 
+To run with Docker, use `docker compose up --build --wait` from the repository
+root and open http://localhost:8000/docs. See the
+[Docker guide](../../docs/docker.md) for replay and verification commands.
+
+For local Python development:
+
 Replays year 3 of `predictive_maintenance_data.parquet` to `POST http://localhost:3333/v1/chunks`,
 one chunk per machine per day (20 machines per day), with one day every 5 seconds.
 The same options always send the same chunks in the same order.
