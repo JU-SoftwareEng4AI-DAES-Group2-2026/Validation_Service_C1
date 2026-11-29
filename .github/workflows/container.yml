@@ -37,7 +37,8 @@ jobs:
         run: docker compose exec -T validation-service python tools/docker_smoke_test.py
       - name: Replay one day across the Compose network
         run: |
-          docker compose run --build --rm chunk-sender --url http://validation-service:8000/v1/chunks --days 1 --interval 0 > replay.log
+          docker compose build chunk-sender
+          docker compose run --rm --no-deps -T chunk-sender --url http://validation-service:8000/v1/chunks --days 1 --interval 0 > replay.log
           cat replay.log
           python -c "from pathlib import Path; lines = Path('replay.log').read_text().splitlines(); assert len(lines) == 20 and all(line.endswith('records -> 200') for line in lines), lines"
       - name: Container logs
