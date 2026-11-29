@@ -9,4 +9,11 @@ Started working with M1(Issue #9).
 - Added automated tests for validation, missing measurments, CSV and Parquet loading and feature    selection.
 - Started working on N1(Issue #15).
 # 48. KW 23.11 - 29.11
+- Created slides for Sprint Review 1 on the initial deployment line, which we later in the week had a presentation on in uni.
+- Implemented N1 Docker Deployment (issue #15) with help from the lecture example and made an initial PR for it, waiting for review. I also did the following for it:
+- Added a Dockerfile and Docker Compose configuration in order to start C1 validation service with one commadn,
+using locked dependencies from uv.
+- Added an optional dataset replay container that waits for the API health check before sending sensor chunks.
+- Verified that all 176 existing tests pass in Docker and tested validation, imputation and invalid-input rejection over http.
+- Replayed one day of data across the Docker network before image publishing and documented deployment and verification commands.
 # 49. KW 30.11 - 06.12
