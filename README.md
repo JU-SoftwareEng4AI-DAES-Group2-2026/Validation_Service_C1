@@ -1,3 +1,10 @@
+# System Architecture
+
+@startuml
+Alice->Bob : Hello
+return ok
+@enduml
+
 # C1: Sensor Quality and Data Validation Service
 
 Group 2 - Team 1 - Project Component 1.
