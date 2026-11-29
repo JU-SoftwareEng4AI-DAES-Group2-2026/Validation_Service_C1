@@ -25,6 +25,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v6
+        with:
+          lfs: true
       - name: Run tests in the Linux image
         run: |
           docker build --target test --tag validation-service-tests .
