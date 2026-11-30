@@ -5,6 +5,7 @@ C1 forwards cleaned data to C2 as one request per machine:
 travels only as the ``X-Chunk-Id`` header and in logs, never in the body.
 """
 
+import hashlib
 import json
 import math
 from dataclasses import dataclass
@@ -159,6 +160,26 @@ def format_utc(ts: datetime) -> str:
     return ts.isoformat() + "Z"
 
 
+def make_chunk_id(request: C2Request) -> str:
+    """Identify one request by machine, first timestamp and a digest of its content.
+
+    The digest is over the canonical body (sorted keys, no whitespace), so equal
+    content always gets the same id and a longer or corrected resend gets a new
+    one. A C2 that deduplicates on the id therefore cannot drop changed data.
+
+    Args:
+        request: The request the id will accompany.
+
+    Returns:
+        ``{machine_id}-{first timestamp}-{12 hex chars}``; header-safe.
+    """
+    canonical = json.dumps(
+        request.model_dump(mode="json"), sort_keys=True, separators=(",", ":")
+    )
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
+    return f"{request.machine_id}-{request.sensor_readings[0].timestamp}-{digest}"
+
+
 def _reading(row: dict) -> SensorReading:
     """Map one imputed row to a reading, column by column (never pass through)."""
     values: dict[str, float | None] = {}
@@ -219,13 +240,8 @@ def build_c2_requests(imputed: pl.DataFrame) -> list[C2Payload]:
     for part in ordered.partition_by(MACHINE, maintain_order=True):
         rows = part.to_dicts()
         readings = [_reading(row) for row in rows]
-        machine_id = rows[0][MACHINE]
-        payloads.append(
-            C2Payload(
-                chunk_id=f"{machine_id}-{readings[0].timestamp}",
-                request=C2Request(machine_id=machine_id, sensor_readings=readings),
-            )
-        )
+        request = C2Request(machine_id=rows[0][MACHINE], sensor_readings=readings)
+        payloads.append(C2Payload(chunk_id=make_chunk_id(request), request=request))
     return payloads
 
 

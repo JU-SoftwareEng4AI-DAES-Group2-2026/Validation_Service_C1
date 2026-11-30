@@ -62,7 +62,7 @@ def test_multi_machine_chunk_becomes_one_validated_request_per_machine():
     )
 
     assert [p.request.machine_id for p in payloads] == ["M001", "M002"]
-    assert [p.chunk_id for p in payloads] == [
+    assert [p.chunk_id.rsplit("-", 1)[0] for p in payloads] == [
         "M001-2014-01-14T10:00:00Z",
         "M002-2014-01-14T09:00:00Z",
     ]
@@ -129,9 +129,8 @@ def test_timestamp_spellings_of_one_instant_give_identical_bodies_and_chunk_id()
     ]
 
     assert all(len(payloads) == 1 for payloads in results)
-    assert {payloads[0].chunk_id for payloads in results} == {
-        "M001-2014-01-14T10:00:00Z"
-    }
+    assert len({payloads[0].chunk_id for payloads in results}) == 1
+    assert results[0][0].chunk_id.startswith("M001-2014-01-14T10:00:00Z-")
     bodies = [payloads[0].body for payloads in results]
     assert bodies[0] == bodies[1] == bodies[2]
 
@@ -145,7 +144,7 @@ def test_fractional_seconds_are_kept_and_date_only_gets_midnight():
         "2014-01-14T10:00:00.500000Z"
     )
     assert date_only.body["sensor_readings"][0]["timestamp"] == "2014-01-14T00:00:00Z"
-    assert date_only.chunk_id == "M001-2014-01-14T00:00:00Z"
+    assert date_only.chunk_id.startswith("M001-2014-01-14T00:00:00Z-")
 
 
 def test_unsorted_chunk_is_ordered_by_machine_then_true_utc_instant():
@@ -188,7 +187,7 @@ def test_empty_frame_gives_no_payload_and_single_record_gives_one_reading():
 
     assert len(payloads) == 1
     assert len(payloads[0].request.sensor_readings) == 1
-    assert payloads[0].chunk_id == "M007-2014-01-14T10:00:00Z"
+    assert payloads[0].chunk_id.startswith("M007-2014-01-14T10:00:00Z-")
 
 
 def test_rebuilding_is_deterministic_and_leaves_the_input_frame_unchanged():
@@ -208,21 +207,30 @@ def test_rebuilding_is_deterministic_and_leaves_the_input_frame_unchanged():
     assert imputed.equals(before)
 
 
-def test_chunks_starting_at_the_same_timestamp_share_a_chunk_id():
-    """CONT-03: stated assumption 'same chunk_id means same content' (D-09c)."""
+def test_chunks_with_different_content_get_different_chunk_ids():
+    """WR-02: same machine and first timestamp but a different body is a new id."""
     short = build([make_record("2014-01-14T10:00:00")])[0]
     longer = build(
         [make_record("2014-01-14T10:00:00"), make_record("2014-01-14T11:00:00")]
     )[0]
+    corrected = build([make_record("2014-01-14T10:00:00", temperature=71.0)])[0]
 
-    assert short.chunk_id == longer.chunk_id
     assert short.body != longer.body
+    assert len({short.chunk_id, longer.chunk_id, corrected.chunk_id}) == 3
+
+
+def test_identical_content_gives_the_same_chunk_id():
+    """WR-02: a retry or resend of the same content keeps its id."""
+    records = [make_record("2014-01-14T10:00:00"), make_record("2014-01-14T11:00:00")]
+
+    assert build(records)[0].chunk_id == build(list(reversed(records)))[0].chunk_id
 
 
 def test_every_chunk_id_matches_the_header_safe_pattern():
-    """CONT-03, T-01-06: chunk_id holds only M, digits, '-', ':', '.', 'T', 'Z'."""
+    """CONT-03, T-01-06: chunk_id holds only M, digits, '-', ':', '.', 'T', 'Z', a-f."""
     pattern = re.compile(
-        r"^M0(0[1-9]|1[0-9]|20)-\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$"
+        r"^M0(0[1-9]|1[0-9]|20)-\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z"
+        r"-[0-9a-f]{12}$"
     )
     payloads = build(
         [
