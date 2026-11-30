@@ -1,0 +1,152 @@
+"""C2 draft v0.1 request model and the per-machine payload builder.
+
+C1 forwards cleaned data to C2 as one request per machine:
+``{machine_id, sensor_readings[]}``. The ``chunk_id`` that identifies a chunk
+travels only as the ``X-Chunk-Id`` header and in logs, never in the body.
+"""
+
+import math
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Annotated, Literal, get_args
+
+import polars as pl
+from pydantic import BaseModel, ConfigDict, Field
+
+from .detect_and_impute import MACHINE, SENSOR_DATA, SensorName
+from .schema import MACHINE_ID_PATTERN, OperatingMode
+
+# Quality flags C2's draft accepts. Only "missing_value" is ever emitted: spike
+# and drift detection (M3/M4) do not exist yet, so those two stay unreachable.
+FlagName = Literal["missing_value", "value_spike", "sensor_drift"]
+MISSING_VALUE: FlagName = "missing_value"
+
+# ISO-8601 UTC with a Z suffix; microseconds only when non-zero.
+UTC_TIMESTAMP_PATTERN = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$"
+
+UtcTimestamp = Annotated[str, Field(pattern=UTC_TIMESTAMP_PATTERN)]
+MachineId = Annotated[str, Field(pattern=MACHINE_ID_PATTERN)]
+FlagList = Annotated[list[FlagName], Field(min_length=1)]
+
+
+class SensorReading(BaseModel):
+    """One timestamped reading of one machine, as C2 receives it.
+
+    Field order is the body key order. A sensor value may be null only together
+    with a missing_value flag for that sensor.
+    """
+
+    # strict stops lax coercion such as "1500" -> 1500.0.
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, strict=True)
+
+    timestamp: UtcTimestamp
+    operating_mode: OperatingMode
+    # Null is allowed only together with a missing_value flag (D-05).
+    temperature: float | None
+    vibration: float | None
+    pressure: float | None
+    rpm: float | None
+    power: float | None
+    flags: dict[SensorName, FlagList]
+
+
+class C2Request(BaseModel):
+    """The request body for one machine: its id and its readings."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    machine_id: MachineId
+    # C2's draft does not say whether an empty list is valid; we never send one.
+    sensor_readings: list[SensorReading] = Field(min_length=1)
+
+
+@dataclass(frozen=True)
+class C2Payload:
+    """A request plus the chunk_id that identifies it.
+
+    Phase 2 sends ``body`` and puts ``chunk_id`` in the X-Chunk-Id header.
+    ``extra="forbid"`` on the request makes it impossible to smuggle chunk_id
+    into the body.
+    """
+
+    chunk_id: str
+    request: C2Request
+
+    @property
+    def body(self) -> dict:
+        """The JSON-ready request body (never contains chunk_id)."""
+        return self.request.model_dump(mode="json")
+
+
+def format_utc(ts: datetime) -> str:
+    """Format a naive-UTC (or aware) datetime as ISO-8601 UTC with a Z suffix.
+
+    Args:
+        ts: A naive value (already UTC) or a timezone-aware one.
+
+    Returns:
+        E.g. ``2014-01-14T10:00:00Z``; microseconds appear only when non-zero.
+    """
+    # Never call astimezone on a naive value: it would apply the host's zone.
+    if ts.tzinfo is not None:
+        ts = ts.astimezone(UTC).replace(tzinfo=None)
+    return ts.isoformat() + "Z"
+
+
+def _reading(row: dict) -> SensorReading:
+    """Map one imputed row to a reading, column by column (never pass through)."""
+    values: dict[str, float | None] = {}
+    flags: dict[SensorName, list[FlagName]] = {}
+    for sensor in get_args(SensorName):
+        value = row[sensor]
+        # NaN is treated as missing and sent as null; inf is left for the model
+        # to reject so a builder bug fails loudly.
+        is_nan = isinstance(value, float) and math.isnan(value)
+        if is_nan:
+            value = None
+        if row.get(f"{sensor}_imputed", False) or value is None:
+            flags[sensor] = [MISSING_VALUE]
+        values[sensor] = value
+    return SensorReading(
+        timestamp=format_utc(row["timestamp"]),
+        operating_mode=row["operating_mode"],
+        temperature=values["temperature"],
+        vibration=values["vibration"],
+        pressure=values["pressure"],
+        rpm=values["rpm"],
+        power=values["power"],
+        flags=flags,
+    )
+
+
+def build_c2_requests(imputed: pl.DataFrame) -> list[C2Payload]:
+    """Build one C2 request per machine from the imputed chunk frame.
+
+    Args:
+        imputed: Output of ``detect_and_impute`` (sensor columns plus
+            ``<sensor>_imputed`` flags). It is not modified.
+
+    Returns:
+        One payload per machine ordered by machine_id, each with readings sorted
+        by UTC timestamp; an empty frame gives an empty list.
+    """
+    missing_columns = {MACHINE, "timestamp", "operating_mode", *SENSOR_DATA} - set(
+        imputed.columns
+    )
+    if missing_columns:
+        raise ValueError(f"imputed frame lacks columns: {sorted(missing_columns)}")
+    if imputed.height == 0:
+        return []
+    payloads = []
+    ordered = imputed.sort(MACHINE, "timestamp", maintain_order=True)
+    for part in ordered.partition_by(MACHINE, maintain_order=True):
+        rows = part.to_dicts()
+        readings = [_reading(row) for row in rows]
+        machine_id = rows[0][MACHINE]
+        payloads.append(
+            C2Payload(
+                chunk_id=f"{machine_id}-{readings[0].timestamp}",
+                request=C2Request(machine_id=machine_id, sensor_readings=readings),
+            )
+        )
+    return payloads

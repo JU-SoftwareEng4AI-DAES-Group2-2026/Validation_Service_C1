@@ -7,11 +7,16 @@ computed from the same chunk of data.
 
 import io
 from pathlib import Path
+from typing import Literal, get_args
 
 import polars as pl
 
+# The single definition of the sensor names, shared by imputation (SENSOR_DATA)
+# and the C2 request model, so the two vocabularies cannot diverge.
+SensorName = Literal["temperature", "vibration", "pressure", "rpm", "power"]
+
 # A list of the sensor data we are interested in
-SENSOR_DATA = ["temperature", "vibration", "pressure", "rpm", "power"]
+SENSOR_DATA: list[str] = list(get_args(SensorName))
 
 # Columns that identify which readings a missing value is filled from.
 MACHINE = "machine_id"
