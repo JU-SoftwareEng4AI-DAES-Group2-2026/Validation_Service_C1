@@ -10,7 +10,7 @@ behaves and what C1 still needs C2 to confirm.
 | Item | Status |
 |------|--------|
 | Contract draft | C2 draft v0.1, adopted by C1 on 2026-11-30 |
-| Handed to C2 | Not yet (filled in at hand-over: date and channel) |
+| Handed to C2 | 2026-11-30 via course channel |
 | C2 approval | Pending |
 | Approved by / date | None yet |
 
