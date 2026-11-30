@@ -50,7 +50,12 @@ class SensorRecord(BaseModel):
         """
         if value.tzinfo is None:
             return value
-        return value.astimezone(UTC).replace(tzinfo=None)
+        try:
+            return value.astimezone(UTC).replace(tzinfo=None)
+        except OverflowError as exc:
+            # Near datetime.min/max the UTC instant is not representable. Pydantic
+            # only turns ValueError into a 422, so an OverflowError would be a 500.
+            raise ValueError("timestamp is outside the supported UTC range") from exc
 
     @field_validator("operating_mode", mode="before")
     @classmethod

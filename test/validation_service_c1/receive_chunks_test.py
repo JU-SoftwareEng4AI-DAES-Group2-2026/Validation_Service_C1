@@ -194,6 +194,21 @@ def test_bad_timestamp_is_rejected(m2_must_not_run):
     assert response.status_code == 422
 
 
+@pytest.mark.parametrize(
+    "raw",
+    ["0001-01-01T00:00:00+02:00", "9999-12-31T23:59:59-02:00"],
+    ids=["min_boundary", "max_boundary"],
+)
+def test_timestamp_outside_utc_range_is_a_422_not_a_500(m2_must_not_run, raw):
+    """Aware values whose UTC instant is unrepresentable are rejected, not a crash."""
+    response = post([make_record(0, timestamp=raw)])
+
+    assert response.status_code == 422
+    error = response.json()["errors"][0]
+    assert error["record_index"] == 0
+    assert error["field"] == "timestamp"
+
+
 def test_nan_is_rejected(m2_must_not_run):
     # NaN is not valid JSON, but Python's parser accepts it; the schema must refuse it.
     raw = (

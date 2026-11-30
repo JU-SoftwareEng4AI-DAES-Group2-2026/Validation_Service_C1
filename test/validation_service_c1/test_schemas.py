@@ -331,3 +331,18 @@ def test_same_instant_on_two_machines_is_accepted(valid_record):
     batch = SensorBatch.model_validate({"records": [first, second]})
 
     assert len(batch.records) == 2
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["0001-01-01T00:00:00+02:00", "9999-12-31T23:59:59-02:00"],
+    ids=["min_boundary", "max_boundary"],
+)
+def test_timestamp_outside_utc_range_is_a_validation_error(valid_record, raw):
+    """An aware timestamp whose UTC instant overflows is a ValidationError."""
+    valid_record["timestamp"] = raw
+
+    with pytest.raises(ValidationError) as exc:
+        SensorRecord.model_validate(valid_record)
+
+    assert exc.value.errors()[0]["loc"] == ("timestamp",)
