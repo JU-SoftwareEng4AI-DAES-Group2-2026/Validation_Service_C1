@@ -9,6 +9,7 @@ import re
 from datetime import datetime
 
 import polars as pl
+import pytest
 
 from validation_service_c1.c2_contract import C2Request, build_c2_requests
 from validation_service_c1.detect_and_impute import SENSOR_DATA
@@ -370,3 +371,12 @@ def test_only_the_missing_value_flag_is_ever_emitted():
         for name in names
     }
     assert emitted == {"missing_value"}
+
+
+@pytest.mark.parametrize("sensor", SENSOR_DATA)
+def test_frame_without_an_imputed_flag_column_is_rejected(sensor):
+    """CONT-05: a missing <sensor>_imputed column fails loudly, never unflagged."""
+    imputed = frame([direct_row("2014-01-14T10:00:00")]).drop(f"{sensor}_imputed")
+
+    with pytest.raises(ValueError, match=f"{sensor}_imputed"):
+        build_c2_requests(imputed)

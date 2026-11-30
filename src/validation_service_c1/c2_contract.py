@@ -170,7 +170,7 @@ def _reading(row: dict) -> SensorReading:
         is_nan = isinstance(value, float) and math.isnan(value)
         if is_nan:
             value = None
-        if row.get(f"{sensor}_imputed", False) or value is None:
+        if row[f"{sensor}_imputed"] or value is None:
             flags[sensor] = [MISSING_VALUE]
         values[sensor] = value
     return SensorReading(
@@ -190,15 +190,26 @@ def build_c2_requests(imputed: pl.DataFrame) -> list[C2Payload]:
 
     Args:
         imputed: Output of ``detect_and_impute`` (sensor columns plus
-            ``<sensor>_imputed`` flags). It is not modified.
+            ``<sensor>_imputed`` flags, all required). It is not modified.
+
+    Raises:
+        ValueError: If a required column, including any ``<sensor>_imputed``
+            flag column, is missing.
 
     Returns:
         One payload per machine ordered by machine_id, each with readings sorted
         by UTC timestamp; an empty frame gives an empty list.
     """
-    missing_columns = {MACHINE, "timestamp", "operating_mode", *SENSOR_DATA} - set(
-        imputed.columns
-    )
+    # The *_imputed columns are required: without them an imputed value would be
+    # sent as an observed one and the missing_value flag silently lost.
+    required = {
+        MACHINE,
+        "timestamp",
+        "operating_mode",
+        *SENSOR_DATA,
+        *(f"{sensor}_imputed" for sensor in SENSOR_DATA),
+    }
+    missing_columns = required - set(imputed.columns)
     if missing_columns:
         raise ValueError(f"imputed frame lacks columns: {sorted(missing_columns)}")
     if imputed.height == 0:
