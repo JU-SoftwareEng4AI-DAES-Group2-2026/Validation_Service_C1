@@ -1,5 +1,15 @@
 # tools/
 
+The sender can also run in Docker. From the repository root,
+`docker compose --profile demo up --build` starts the API and the sender together.
+See the [Docker guide](../docs/docker.md) for short replays and HTTP verification.
+
+## docker_smoke_test.py
+
+Checks a running API's health, validation and imputation over HTTP. Uses only
+Python's standard library. Run `python tools/docker_smoke_test.py --url http://localhost:8000`
+or `docker compose exec -T validation-service python tools/docker_smoke_test.py`.
+
 ## chunk_sender.py
 
 Replays year 3 of `predictive_maintenance_data.parquet` to `POST http://localhost:3333/v1/chunks`,

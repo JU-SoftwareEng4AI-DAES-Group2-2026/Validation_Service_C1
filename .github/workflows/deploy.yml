@@ -41,12 +41,13 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
 
-    # Only deploy after a successful container build,
+    # Only deploy after a successful publishing run (PRs only validate),
     # or when manually started from main.
     if: >-
       ${{
         (github.event_name == 'workflow_run' &&
-         github.event.workflow_run.conclusion == 'success') ||
+         github.event.workflow_run.conclusion == 'success' &&
+         github.event.workflow_run.event != 'pull_request') ||
         (github.event_name == 'workflow_dispatch' &&
          github.ref == 'refs/heads/main')
       }}
