@@ -215,6 +215,40 @@ def test_all_problems_are_listed(m2_must_not_run):
     assert {e["record_index"] for e in body["errors"]} == {0, 1}
 
 
+def test_machine_id_out_of_range_is_rejected(m2_must_not_run):
+    """A machine id outside M001-M020 gets a 422 at ingest."""
+    body = post([make_record(0), make_record(1, machine_id="M021")]).json()
+
+    error = body["errors"][0]
+    assert error["record_index"] == 1
+    assert error["field"] == "machine_id"
+    assert error["error_type"] == "string_pattern_mismatch"
+
+
+def test_machine_id_m020_is_accepted():
+    """The upper bound M020 is a valid machine."""
+    assert post([make_record(0, machine_id="M020")]).status_code == 200
+
+
+def test_duplicate_machine_instant_is_rejected(m2_must_not_run):
+    """The same machine at the same UTC instant in two spellings is a 422."""
+    response = post(
+        [
+            make_record(0, timestamp="2014-01-14T10:00:00"),
+            make_record(0, timestamp="2014-01-14T12:00:00+02:00"),
+        ]
+    )
+    body = response.json()
+
+    assert response.status_code == 422
+    error = body["errors"][0]
+    assert error["record_index"] is None
+    assert error["field"] == "records"
+    assert error["error_type"] == "duplicate_reading"
+    assert "records 0 and 1" in error["problem"]
+    assert "M001" in error["problem"]
+
+
 # --------------------------------------------------------------------------
 # M2 failure (500)
 # --------------------------------------------------------------------------

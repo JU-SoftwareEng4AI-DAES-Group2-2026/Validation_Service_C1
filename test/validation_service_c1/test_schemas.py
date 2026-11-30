@@ -1,9 +1,17 @@
+import os
+import time
+import typing
 from datetime import datetime
 
 import pytest
 from pydantic import ValidationError
 
-from validation_service_c1.schema import SensorBatch, SensorRecord
+from validation_service_c1.schema import (
+    MACHINE_ID_PATTERN,
+    OperatingMode,
+    SensorBatch,
+    SensorRecord,
+)
 
 
 @pytest.fixture
@@ -199,3 +207,127 @@ def test_unexpected_batch_field_is_rejected(valid_record):
 
     assert exc.value.errors()[0]["loc"] == ("unexpected",)
     assert exc.value.errors()[0]["type"] == "extra_forbidden"
+
+
+# ---------------------------------------------------------------------------
+# Machine id range (REF-02, D-12)
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("machine_id", ["M001", "M010", "M019", "M020"])
+def test_machine_id_in_range_is_accepted(valid_record, machine_id):
+    """Ids M001 to M020 validate."""
+    valid_record["machine_id"] = machine_id
+
+    assert SensorRecord.model_validate(valid_record).machine_id == machine_id
+
+
+@pytest.mark.parametrize(
+    "machine_id",
+    [
+        "M000",
+        "M021",
+        "M999",
+        "m001",
+        " M001",
+        "M001 ",
+        "M001\n",
+        "M1",
+        "M0001",
+        "",
+    ],
+    ids=[
+        "zero",
+        "above_range",
+        "m999",
+        "lowercase",
+        "leading_space",
+        "trailing_space",
+        "trailing_newline",
+        "short",
+        "long",
+        "empty",
+    ],
+)
+def test_machine_id_out_of_range_is_rejected(valid_record, machine_id):
+    """Near-miss and out-of-range ids are rejected with a pattern mismatch."""
+    valid_record["machine_id"] = machine_id
+
+    with pytest.raises(ValidationError) as excinfo:
+        SensorRecord.model_validate(valid_record)
+
+    assert excinfo.value.errors()[0]["type"] == "string_pattern_mismatch"
+    assert excinfo.value.errors()[0]["loc"] == ("machine_id",)
+
+
+def test_shared_definitions_are_exposed():
+    """OperatingMode and MACHINE_ID_PATTERN are defined once and used by the model."""
+    assert typing.get_args(OperatingMode) == (
+        "HIGH_LOAD",
+        "NORMAL",
+        "IDLE",
+        "OVERLOAD",
+    )
+    assert SensorRecord.model_fields["operating_mode"].annotation is OperatingMode
+    assert MACHINE_ID_PATTERN == r"^M0(0[1-9]|1[0-9]|20)$"
+
+
+# ---------------------------------------------------------------------------
+# UTC normalisation (D-11, CONT-04)
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "raw",
+    ["2014-01-14T12:00:00+02:00", "2014-01-14T10:00:00Z", "2014-01-14T10:00:00"],
+    ids=["plus02", "z", "naive"],
+)
+def test_timestamp_is_naive_utc(valid_record, raw):
+    """Aware input becomes naive UTC; naive input is unchanged."""
+    valid_record["timestamp"] = raw
+
+    record = SensorRecord.model_validate(valid_record)
+
+    assert record.timestamp == datetime(2014, 1, 14, 10, 0)
+    assert record.timestamp.tzinfo is None
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="time.tzset is unavailable")
+def test_naive_timestamp_ignores_host_timezone(valid_record):
+    """A naive timestamp is not shifted by the host's TZ setting."""
+    previous = os.environ.get("TZ")
+    os.environ["TZ"] = "Europe/Berlin"
+    time.tzset()
+    try:
+        valid_record["timestamp"] = "2014-01-14T10:00:00"
+        record = SensorRecord.model_validate(valid_record)
+    finally:
+        if previous is None:
+            del os.environ["TZ"]
+        else:
+            os.environ["TZ"] = previous
+        time.tzset()
+
+    assert record.timestamp == datetime(2014, 1, 14, 10, 0)
+
+
+# ---------------------------------------------------------------------------
+# In-chunk duplicates (D-10)
+# ---------------------------------------------------------------------------
+def test_duplicate_machine_instant_is_rejected_across_spellings(valid_record):
+    """One machine at one UTC instant twice is rejected, whatever the spelling."""
+    first = {**valid_record, "timestamp": "2014-01-14T10:00:00"}
+    second = {**valid_record, "timestamp": "2014-01-14T12:00:00+02:00"}
+
+    with pytest.raises(ValidationError) as excinfo:
+        SensorBatch.model_validate({"records": [first, second]})
+
+    error = excinfo.value.errors()[0]
+    assert error["type"] == "duplicate_reading"
+    assert "records 0 and 1" in error["msg"]
+
+
+def test_same_instant_on_two_machines_is_accepted(valid_record):
+    """Different machines may share a timestamp."""
+    first = {**valid_record, "machine_id": "M001"}
+    second = {**valid_record, "machine_id": "M002"}
+
+    batch = SensorBatch.model_validate({"records": [first, second]})
+
+    assert len(batch.records) == 2
