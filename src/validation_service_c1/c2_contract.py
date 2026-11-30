@@ -5,13 +5,21 @@ C1 forwards cleaned data to C2 as one request per machine:
 travels only as the ``X-Chunk-Id`` header and in logs, never in the body.
 """
 
+import json
 import math
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Annotated, Literal, get_args
+from typing import Annotated, Literal, Self, get_args
 
 import polars as pl
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    model_validator,
+)
+from pydantic.config import JsonDict
 
 from .detect_and_impute import MACHINE, SENSOR_DATA, SensorName
 from .schema import MACHINE_ID_PATTERN, OperatingMode
@@ -24,9 +32,50 @@ MISSING_VALUE: FlagName = "missing_value"
 # ISO-8601 UTC with a Z suffix; microseconds only when non-zero.
 UTC_TIMESTAMP_PATTERN = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$"
 
-UtcTimestamp = Annotated[str, Field(pattern=UTC_TIMESTAMP_PATTERN)]
+
+def _check_timestamp(value: str) -> str:
+    """Reject calendar-invalid instants the pattern alone lets through (month 13)."""
+    try:
+        datetime.fromisoformat(value[:-1])
+    except ValueError as exc:
+        raise ValueError(f"{value!r} is not a valid UTC timestamp") from exc
+    return value
+
+
+def _no_duplicate_flags(flags: list[FlagName]) -> list[FlagName]:
+    """Reject a flag repeated within one sensor's list."""
+    if len(set(flags)) != len(flags):
+        raise ValueError(f"duplicate flags: {flags}")
+    return flags
+
+
+UtcTimestamp = Annotated[
+    str, Field(pattern=UTC_TIMESTAMP_PATTERN), AfterValidator(_check_timestamp)
+]
 MachineId = Annotated[str, Field(pattern=MACHINE_ID_PATTERN)]
-FlagList = Annotated[list[FlagName], Field(min_length=1)]
+FlagList = Annotated[
+    list[FlagName],
+    Field(min_length=1, json_schema_extra={"uniqueItems": True}),
+    AfterValidator(_no_duplicate_flags),
+]
+
+
+def _reading_schema_extra(schema: JsonDict) -> None:
+    """State "null => missing_value" in JSON Schema: one if/then clause per sensor."""
+    schema["allOf"] = [
+        {
+            "if": {"properties": {sensor: {"type": "null"}}, "required": [sensor]},
+            "then": {
+                "properties": {
+                    "flags": {
+                        "properties": {sensor: {"contains": {"const": MISSING_VALUE}}},
+                        "required": [sensor],
+                    }
+                }
+            },
+        }
+        for sensor in get_args(SensorName)
+    ]
 
 
 class SensorReading(BaseModel):
@@ -37,7 +86,12 @@ class SensorReading(BaseModel):
     """
 
     # strict stops lax coercion such as "1500" -> 1500.0.
-    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, strict=True)
+    model_config = ConfigDict(
+        extra="forbid",
+        allow_inf_nan=False,
+        strict=True,
+        json_schema_extra=_reading_schema_extra,
+    )
 
     timestamp: UtcTimestamp
     operating_mode: OperatingMode
@@ -48,6 +102,18 @@ class SensorReading(BaseModel):
     rpm: float | None
     power: float | None
     flags: dict[SensorName, FlagList]
+
+    @model_validator(mode="after")
+    def _null_requires_missing_value(self) -> Self:
+        """A null sensor value must carry missing_value in its flags (D-02)."""
+        for sensor in get_args(SensorName):
+            if getattr(self, sensor) is None and MISSING_VALUE not in self.flags.get(
+                sensor, []
+            ):
+                raise ValueError(
+                    f"{sensor} is null but flags.{sensor} lacks 'missing_value'"
+                )
+        return self
 
 
 class C2Request(BaseModel):
@@ -150,3 +216,17 @@ def build_c2_requests(imputed: pl.DataFrame) -> list[C2Payload]:
             )
         )
     return payloads
+
+
+def render_schema() -> str:
+    """Render the C2 request as a JSON Schema 2020-12 document.
+
+    Returns:
+        Pretty-printed JSON ending with a newline. Output is deterministic, so a
+        committed copy can be compared byte for byte.
+    """
+    document = {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        **C2Request.model_json_schema(),
+    }
+    return json.dumps(document, indent=2, ensure_ascii=False) + "\n"
