@@ -9,6 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from validation_service_c1.c2_contract import C2Request, render_schema
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -220,3 +222,25 @@ def test_missing_start_marker_is_stale_and_write_refuses(tmp_path):
     assert root / DOC_RELPATH in export_c2_schema.stale_artefacts(root)
     assert export_c2_schema.main(["--root", str(root)]) == 1
     assert doc.read_text(encoding="utf-8") == broken
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+def test_written_artefacts_are_world_readable(tmp_path):
+    """WR-03: atomic writes must not leave the mkstemp default mode 0600."""
+    root = make_root(tmp_path)
+    (root / SCHEMA_RELPATH).unlink()
+    doc = root / DOC_RELPATH
+    doc.chmod(0o600)
+    doc.write_text(
+        doc.read_text(encoding="utf-8").replace(EXAMPLES_END, f" {EXAMPLES_END}"),
+        encoding="utf-8",
+    )
+    old_umask = os.umask(0o022)
+    try:
+        written = export_c2_schema.write_artefacts(root)
+    finally:
+        os.umask(old_umask)
+
+    assert set(written) == {root / SCHEMA_RELPATH, doc}
+    for path in written:
+        assert path.stat().st_mode & 0o777 == 0o644

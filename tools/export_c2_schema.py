@@ -128,6 +128,12 @@ def _write_atomically(path: Path, text: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
             handle.write(text)
+        # mkstemp creates the file as 0600 and os.replace would keep that, leaving
+        # the docs unreadable to other users (bind mounts, CI as another uid).
+        # Use the mode a plain open() would give: 0666 minus the umask.
+        umask = os.umask(0)
+        os.umask(umask)
+        os.chmod(temp_name, 0o666 & ~umask)
         os.replace(temp_name, path)
     except BaseException:
         Path(temp_name).unlink(missing_ok=True)
