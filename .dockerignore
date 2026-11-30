@@ -10,6 +10,9 @@
 !tools/**
 !test/
 !test/**
+# docs/ is needed only by the test stage's contract staleness tests.
+!docs/
+!docs/**
 !predictive_maintenance_data.parquet
 **/__pycache__/
 **/*.pyc

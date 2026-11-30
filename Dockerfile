@@ -19,6 +19,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --dev --no-editable
 COPY test/ ./test/
 COPY tools/ ./tools/
+COPY docs/ ./docs/
 CMD ["/app/.venv/bin/python", "-m", "pytest", "test", "-q", "-p", "no:cacheprovider"]
 
 FROM python:3.12-slim-bookworm AS runtime

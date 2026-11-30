@@ -1,0 +1,284 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "SensorReading": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "temperature": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "temperature"
+            ]
+          },
+          "then": {
+            "properties": {
+              "flags": {
+                "properties": {
+                  "temperature": {
+                    "contains": {
+                      "const": "missing_value"
+                    }
+                  }
+                },
+                "required": [
+                  "temperature"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "vibration": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "vibration"
+            ]
+          },
+          "then": {
+            "properties": {
+              "flags": {
+                "properties": {
+                  "vibration": {
+                    "contains": {
+                      "const": "missing_value"
+                    }
+                  }
+                },
+                "required": [
+                  "vibration"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "pressure": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "pressure"
+            ]
+          },
+          "then": {
+            "properties": {
+              "flags": {
+                "properties": {
+                  "pressure": {
+                    "contains": {
+                      "const": "missing_value"
+                    }
+                  }
+                },
+                "required": [
+                  "pressure"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "rpm": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "rpm"
+            ]
+          },
+          "then": {
+            "properties": {
+              "flags": {
+                "properties": {
+                  "rpm": {
+                    "contains": {
+                      "const": "missing_value"
+                    }
+                  }
+                },
+                "required": [
+                  "rpm"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "power": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "power"
+            ]
+          },
+          "then": {
+            "properties": {
+              "flags": {
+                "properties": {
+                  "power": {
+                    "contains": {
+                      "const": "missing_value"
+                    }
+                  }
+                },
+                "required": [
+                  "power"
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "description": "One timestamped reading of one machine, as C2 receives it.\n\nField order is the body key order. A sensor value may be null only together\nwith a missing_value flag for that sensor.",
+      "properties": {
+        "timestamp": {
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,6})?Z$",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "operating_mode": {
+          "enum": [
+            "HIGH_LOAD",
+            "NORMAL",
+            "IDLE",
+            "OVERLOAD"
+          ],
+          "title": "Operating Mode",
+          "type": "string"
+        },
+        "temperature": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Temperature"
+        },
+        "vibration": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Vibration"
+        },
+        "pressure": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Pressure"
+        },
+        "rpm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Rpm"
+        },
+        "power": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Power"
+        },
+        "flags": {
+          "additionalProperties": {
+            "items": {
+              "enum": [
+                "missing_value",
+                "value_spike",
+                "sensor_drift"
+              ],
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "propertyNames": {
+            "enum": [
+              "temperature",
+              "vibration",
+              "pressure",
+              "rpm",
+              "power"
+            ]
+          },
+          "title": "Flags",
+          "type": "object"
+        }
+      },
+      "required": [
+        "timestamp",
+        "operating_mode",
+        "temperature",
+        "vibration",
+        "pressure",
+        "rpm",
+        "power",
+        "flags"
+      ],
+      "title": "SensorReading",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "The request body for one machine: its id and its readings.",
+  "properties": {
+    "machine_id": {
+      "pattern": "^M0(0[1-9]|1[0-9]|20)$",
+      "title": "Machine Id",
+      "type": "string"
+    },
+    "sensor_readings": {
+      "items": {
+        "$ref": "#/$defs/SensorReading"
+      },
+      "minItems": 1,
+      "title": "Sensor Readings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "machine_id",
+    "sensor_readings"
+  ],
+  "title": "C2Request",
+  "type": "object"
+}
