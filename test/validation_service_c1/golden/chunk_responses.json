@@ -1,0 +1,341 @@
+{
+  "naive": {
+    "records": [
+      {
+        "timestamp": "2014-01-14T10:00:00",
+        "machine_id": "M001",
+        "operating_mode": "NORMAL",
+        "temperature": 70.0,
+        "vibration": 0.3,
+        "pressure": 5.0,
+        "rpm": 1500.0,
+        "power": 12.0
+      },
+      {
+        "timestamp": "2014-01-14T11:00:00",
+        "machine_id": "M001",
+        "operating_mode": "NORMAL",
+        "temperature": null,
+        "vibration": 0.3,
+        "pressure": 5.0,
+        "rpm": 1500.0,
+        "power": 12.0
+      }
+    ],
+    "status": 200,
+    "body": "{\"status\":\"success\",\"message\":\"Chunk validated and imputed: 2 record(s).\",\"accepted\":2,\"machines\":[\"M001\"],\"imputed_per_sensor\":{\"temperature\":1,\"vibration\":0,\"pressure\":0,\"rpm\":0,\"power\":0},\"still_null\":{\"temperature\":0,\"vibration\":0,\"pressure\":0,\"rpm\":0,\"power\":0},\"records\":[{\"timestamp\":\"2014-01-14T10:00:00\",\"machine_id\":\"M001\",\"operating_mode\":\"NORMAL\",\"temperature\":70.0,\"vibration\":0.3,\"pressure\":5.0,\"rpm\":1500.0,\"power\":12.0,\"temperature_imputed\":false,\"vibration_imputed\":false,\"pressure_imputed\":false,\"rpm_imputed\":false,\"power_imputed\":false},{\"timestamp\":\"2014-01-14T11:00:00\",\"machine_id\":\"M001\",\"operating_mode\":\"NORMAL\",\"temperature\":70.0,\"vibration\":0.3,\"pressure\":5.0,\"rpm\":1500.0,\"power\":12.0,\"temperature_imputed\":true,\"vibration_imputed\":false,\"pressure_imputed\":false,\"rpm_imputed\":false,\"power_imputed\":false}]}"
+  },
+  "z": {
+    "records": [
+      {
+        "timestamp": "2014-01-14T10:00:00Z",
+        "machine_id": "M001",
+        "operating_mode": "NORMAL",
+        "temperature": 70.0,
+        "vibration": 0.3,
+        "pressure": 5.0,
+        "rpm": 1500.0,
+        "power": 12.0
+      },
+      {
+        "timestamp": "2014-01-14T11:00:00Z",
+        "machine_id": "M001",
+        "operating_mode": "NORMAL",
+        "temperature": 70.0,
+        "vibration": 0.3,
+        "pressure": 5.0,
+        "rpm": null,
+        "power": 12.0
+      }
+    ],
+    "status": 200,
+    "body": "{\"status\":\"success\",\"message\":\"Chunk validated and imputed: 2 record(s).\",\"accepted\":2,\"machines\":[\"M001\"],\"imputed_per_sensor\":{\"temperature\":0,\"vibration\":0,\"pressure\":0,\"rpm\":1,\"power\":0},\"still_null\":{\"temperature\":0,\"vibration\":0,\"pressure\":0,\"rpm\":0,\"power\":0},\"records\":[{\"timestamp\":\"2014-01-14T10:00:00\",\"machine_id\":\"M001\",\"operating_mode\":\"NORMAL\",\"temperature\":70.0,\"vibration\":0.3,\"pressure\":5.0,\"rpm\":1500.0,\"power\":12.0,\"temperature_imputed\":false,\"vibration_imputed\":false,\"pressure_imputed\":false,\"rpm_imputed\":false,\"power_imputed\":false},{\"timestamp\":\"2014-01-14T11:00:00\",\"machine_id\":\"M001\",\"operating_mode\":\"NORMAL\",\"temperature\":70.0,\"vibration\":0.3,\"pressure\":5.0,\"rpm\":1500.0,\"power\":12.0,\"temperature_imputed\":false,\"vibration_imputed\":false,\"pressure_imputed\":false,\"rpm_imputed\":true,\"power_imputed\":false}]}"
+  },
+  "plus02": {
+    "records": [
+      {
+        "timestamp": "2014-01-14T12:00:00+02:00",
+        "machine_id": "M001",
+        "operating_mode": "NORMAL",
+        "temperature": 70.0,
+        "vibration": 0.3,
+        "pressure": 5.0,
+        "rpm": 1500.0,
+        "power": 12.0
+      },
+      {
+        "timestamp": "2014-01-14T13:00:00+02:00",
+        "machine_id": "M001",
+        "operating_mode": "NORMAL",
+        "temperature": 70.0,
+        "vibration": 0.3,
+        "pressure": 5.0,
+        "rpm": 1500.0,
+        "power": null
+      }
+    ],
+    "status": 200,
+    "body": "{\"status\":\"success\",\"message\":\"Chunk validated and imputed: 2 record(s).\",\"accepted\":2,\"machines\":[\"M001\"],\"imputed_per_sensor\":{\"temperature\":0,\"vibration\":0,\"pressure\":0,\"rpm\":0,\"power\":1},\"still_null\":{\"temperature\":0,\"vibration\":0,\"pressure\":0,\"rpm\":0,\"power\":0},\"records\":[{\"timestamp\":\"2014-01-14T10:00:00\",\"machine_id\":\"M001\",\"operating_mode\":\"NORMAL\",\"temperature\":70.0,\"vibration\":0.3,\"pressure\":5.0,\"rpm\":1500.0,\"power\":12.0,\"temperature_imputed\":false,\"vibration_imputed\":false,\"pressure_imputed\":false,\"rpm_imputed\":false,\"power_imputed\":false},{\"timestamp\":\"2014-01-14T11:00:00\",\"machine_id\":\"M001\",\"operating_mode\":\"NORMAL\",\"temperature\":70.0,\"vibration\":0.3,\"pressure\":5.0,\"rpm\":1500.0,\"power\":12.0,\"temperature_imputed\":false,\"vibration_imputed\":false,\"pressure_imputed\":false,\"rpm_imputed\":false,\"power_imputed\":true}]}"
+  },
+  "minus05": {
+    "records": [
+      {
+        "timestamp": "2014-01-14T05:00:00-05:00",
+        "machine_id": "M001",
+        "operating_mode": "NORMAL",
+        "temperature": 70.0,
+        "vibration": 0.3,
+        "pressure": 5.0,
+        "rpm": 1500.0,
+        "power": 12.0
+      }
+    ],
+    "status": 200,
+    "body": "{\"status\":\"success\",\"message\":\"Chunk validated and imputed: 1 record(s).\",\"accepted\":1,\"machines\":[\"M001\"],\"imputed_per_sensor\":{\"temperature\":0,\"vibration\":0,\"pressure\":0,\"rpm\":0,\"power\":0},\"still_null\":{\"temperature\":0,\"vibration\":0,\"pressure\":0,\"rpm\":0,\"power\":0},\"records\":[{\"timestamp\":\"2014-01-14T10:00:00\",\"machine_id\":\"M001\",\"operating_mode\":\"NORMAL\",\"temperature\":70.0,\"vibration\":0.3,\"pressure\":5.0,\"rpm\":1500.0,\"power\":12.0,\"temperature_imputed\":false,\"vibration_imputed\":false,\"pressure_imputed\":false,\"rpm_imputed\":false,\"power_imputed\":false}]}"
+  },
+  "micro": {
+    "records": [
+      {
+        "timestamp": "2014-01-14T10:00:00.123456",
+        "machine_id": "M001",
+        "operating_mode": "NORMAL",
+        "temperature": 70.0,
+        "vibration": 0.3,
+        "pressure": 5.0,
+        "rpm": 1500.0,
+        "power": 12.0
+      },
+      {
+        "timestamp": "2014-01-14T10:00:01.5Z",
+        "machine_id": "M001",
+        "operating_mode": "NORMAL",
+        "temperature": 70.0,
+        "vibration": 0.3,
+        "pressure": 5.0,
+        "rpm": 1500.0,
+        "power": 12.0
+      }
+    ],
+    "status": 200,
+    "body": "{\"status\":\"success\",\"message\":\"Chunk validated and imputed: 2 record(s).\",\"accepted\":2,\"machines\":[\"M001\"],\"imputed_per_sensor\":{\"temperature\":0,\"vibration\":0,\"pressure\":0,\"rpm\":0,\"power\":0},\"still_null\":{\"temperature\":0,\"vibration\":0,\"pressure\":0,\"rpm\":0,\"power\":0},\"records\":[{\"timestamp\":\"2014-01-14T10:00:00.123456\",\"machine_id\":\"M001\",\"operating_mode\":\"NORMAL\",\"temperature\":70.0,\"vibration\":0.3,\"pressure\":5.0,\"rpm\":1500.0,\"power\":12.0,\"temperature_imputed\":false,\"vibration_imputed\":false,\"pressure_imputed\":false,\"rpm_imputed\":false,\"power_imputed\":false},{\"timestamp\":\"2014-01-14T10:00:01.500000\",\"machine_id\":\"M001\",\"operating_mode\":\"NORMAL\",\"temperature\":70.0,\"vibration\":0.3,\"pressure\":5.0,\"rpm\":1500.0,\"power\":12.0,\"temperature_imputed\":false,\"vibration_imputed\":false,\"pressure_imputed\":false,\"rpm_imputed\":false,\"power_imputed\":false}]}"
+  },
+  "dateonly": {
+    "records": [
+      {
+        "timestamp": "2014-01-14",
+        "machine_id": "M001",
+        "operating_mode": "NORMAL",
+        "temperature": 70.0,
+        "vibration": 0.3,
+        "pressure": 5.0,
+        "rpm": 1500.0,
+        "power": 12.0
+      }
+    ],
+    "status": 200,
+    "body": "{\"status\":\"success\",\"message\":\"Chunk validated and imputed: 1 record(s).\",\"accepted\":1,\"machines\":[\"M001\"],\"imputed_per_sensor\":{\"temperature\":0,\"vibration\":0,\"pressure\":0,\"rpm\":0,\"power\":0},\"still_null\":{\"temperature\":0,\"vibration\":0,\"pressure\":0,\"rpm\":0,\"power\":0},\"records\":[{\"timestamp\":\"2014-01-14T00:00:00\",\"machine_id\":\"M001\",\"operating_mode\":\"NORMAL\",\"temperature\":70.0,\"vibration\":0.3,\"pressure\":5.0,\"rpm\":1500.0,\"power\":12.0,\"temperature_imputed\":false,\"vibration_imputed\":false,\"pressure_imputed\":false,\"rpm_imputed\":false,\"power_imputed\":false}]}"
+  },
+  "space_sep": {
+    "records": [
+      {
+        "timestamp": "2014-01-14 10:00:00",
+        "machine_id": "M001",
+        "operating_mode": "NORMAL",
+        "temperature": 70.0,
+        "vibration": 0.3,
+        "pressure": 5.0,
+        "rpm": 1500.0,
+        "power": 12.0
+      }
+    ],
+    "status": 200,
+    "body": "{\"status\":\"success\",\"message\":\"Chunk validated and imputed: 1 record(s).\",\"accepted\":1,\"machines\":[\"M001\"],\"imputed_per_sensor\":{\"temperature\":0,\"vibration\":0,\"pressure\":0,\"rpm\":0,\"power\":0},\"still_null\":{\"temperature\":0,\"vibration\":0,\"pressure\":0,\"rpm\":0,\"power\":0},\"records\":[{\"timestamp\":\"2014-01-14T10:00:00\",\"machine_id\":\"M001\",\"operating_mode\":\"NORMAL\",\"temperature\":70.0,\"vibration\":0.3,\"pressure\":5.0,\"rpm\":1500.0,\"power\":12.0,\"temperature_imputed\":false,\"vibration_imputed\":false,\"pressure_imputed\":false,\"rpm_imputed\":false,\"power_imputed\":false}]}"
+  },
+  "mixed_spellings_diff_times": {
+    "records": [
+      {
+        "timestamp": "2014-01-14T10:00:00",
+        "machine_id": "M001",
+        "operating_mode": "NORMAL",
+        "temperature": 70.0,
+        "vibration": 0.3,
+        "pressure": 5.0,
+        "rpm": 1500.0,
+        "power": 12.0
+      },
+      {
+        "timestamp": "2014-01-14T13:00:00+02:00",
+        "machine_id": "M001",
+        "operating_mode": "NORMAL",
+        "temperature": 70.0,
+        "vibration": 0.3,
+        "pressure": 5.0,
+        "rpm": 1500.0,
+        "power": 12.0
+      },
+      {
+        "timestamp": "2014-01-14T12:00:00Z",
+        "machine_id": "M001",
+        "operating_mode": "NORMAL",
+        "temperature": 70.0,
+        "vibration": 0.3,
+        "pressure": 5.0,
+        "rpm": 1500.0,
+        "power": 12.0
+      }
+    ],
+    "status": 200,
+    "body": "{\"status\":\"success\",\"message\":\"Chunk validated and imputed: 3 record(s).\",\"accepted\":3,\"machines\":[\"M001\"],\"imputed_per_sensor\":{\"temperature\":0,\"vibration\":0,\"pressure\":0,\"rpm\":0,\"power\":0},\"still_null\":{\"temperature\":0,\"vibration\":0,\"pressure\":0,\"rpm\":0,\"power\":0},\"records\":[{\"timestamp\":\"2014-01-14T10:00:00\",\"machine_id\":\"M001\",\"operating_mode\":\"NORMAL\",\"temperature\":70.0,\"vibration\":0.3,\"pressure\":5.0,\"rpm\":1500.0,\"power\":12.0,\"temperature_imputed\":false,\"vibration_imputed\":false,\"pressure_imputed\":false,\"rpm_imputed\":false,\"power_imputed\":false},{\"timestamp\":\"2014-01-14T11:00:00\",\"machine_id\":\"M001\",\"operating_mode\":\"NORMAL\",\"temperature\":70.0,\"vibration\":0.3,\"pressure\":5.0,\"rpm\":1500.0,\"power\":12.0,\"temperature_imputed\":false,\"vibration_imputed\":false,\"pressure_imputed\":false,\"rpm_imputed\":false,\"power_imputed\":false},{\"timestamp\":\"2014-01-14T12:00:00\",\"machine_id\":\"M001\",\"operating_mode\":\"NORMAL\",\"temperature\":70.0,\"vibration\":0.3,\"pressure\":5.0,\"rpm\":1500.0,\"power\":12.0,\"temperature_imputed\":false,\"vibration_imputed\":false,\"pressure_imputed\":false,\"rpm_imputed\":false,\"power_imputed\":false}]}"
+  },
+  "unsorted_multi": {
+    "records": [
+      {
+        "timestamp": "2014-01-14T11:00:00",
+        "machine_id": "M002",
+        "operating_mode": "idle",
+        "temperature": 70.0,
+        "vibration": 0.3,
+        "pressure": 5.0,
+        "rpm": 1500.0,
+        "power": 12.0
+      },
+      {
+        "timestamp": "2014-01-14T10:00:00",
+        "machine_id": "M001",
+        "operating_mode": "NORMAL",
+        "temperature": 70.0,
+        "vibration": 0.3,
+        "pressure": 5.0,
+        "rpm": 1500.0,
+        "power": 12.0
+      },
+      {
+        "timestamp": "2014-01-14T09:00:00",
+        "machine_id": "M002",
+        "operating_mode": "NORMAL",
+        "temperature": null,
+        "vibration": 0.3,
+        "pressure": 5.0,
+        "rpm": 1500.0,
+        "power": 12.0
+      }
+    ],
+    "status": 200,
+    "body": "{\"status\":\"success\",\"message\":\"Chunk validated and imputed: 3 record(s).\",\"accepted\":3,\"machines\":[\"M001\",\"M002\"],\"imputed_per_sensor\":{\"temperature\":1,\"vibration\":0,\"pressure\":0,\"rpm\":0,\"power\":0},\"still_null\":{\"temperature\":0,\"vibration\":0,\"pressure\":0,\"rpm\":0,\"power\":0},\"records\":[{\"timestamp\":\"2014-01-14T11:00:00\",\"machine_id\":\"M002\",\"operating_mode\":\"IDLE\",\"temperature\":70.0,\"vibration\":0.3,\"pressure\":5.0,\"rpm\":1500.0,\"power\":12.0,\"temperature_imputed\":false,\"vibration_imputed\":false,\"pressure_imputed\":false,\"rpm_imputed\":false,\"power_imputed\":false},{\"timestamp\":\"2014-01-14T10:00:00\",\"machine_id\":\"M001\",\"operating_mode\":\"NORMAL\",\"temperature\":70.0,\"vibration\":0.3,\"pressure\":5.0,\"rpm\":1500.0,\"power\":12.0,\"temperature_imputed\":false,\"vibration_imputed\":false,\"pressure_imputed\":false,\"rpm_imputed\":false,\"power_imputed\":false},{\"timestamp\":\"2014-01-14T09:00:00\",\"machine_id\":\"M002\",\"operating_mode\":\"NORMAL\",\"temperature\":70.0,\"vibration\":0.3,\"pressure\":5.0,\"rpm\":1500.0,\"power\":12.0,\"temperature_imputed\":true,\"vibration_imputed\":false,\"pressure_imputed\":false,\"rpm_imputed\":false,\"power_imputed\":false}]}"
+  },
+  "whole_null": {
+    "records": [
+      {
+        "timestamp": "2014-01-14T10:00:00",
+        "machine_id": "M001",
+        "operating_mode": "NORMAL",
+        "temperature": null,
+        "vibration": 0.3,
+        "pressure": 5.0,
+        "rpm": 1500.0,
+        "power": 12.0
+      },
+      {
+        "timestamp": "2014-01-14T11:00:00",
+        "machine_id": "M001",
+        "operating_mode": "NORMAL",
+        "temperature": null,
+        "vibration": 0.3,
+        "pressure": 5.0,
+        "rpm": 1500.0,
+        "power": 12.0
+      }
+    ],
+    "status": 200,
+    "body": "{\"status\":\"success\",\"message\":\"Chunk validated and imputed: 2 record(s).\",\"accepted\":2,\"machines\":[\"M001\"],\"imputed_per_sensor\":{\"temperature\":0,\"vibration\":0,\"pressure\":0,\"rpm\":0,\"power\":0},\"still_null\":{\"temperature\":2,\"vibration\":0,\"pressure\":0,\"rpm\":0,\"power\":0},\"records\":[{\"timestamp\":\"2014-01-14T10:00:00\",\"machine_id\":\"M001\",\"operating_mode\":\"NORMAL\",\"temperature\":null,\"vibration\":0.3,\"pressure\":5.0,\"rpm\":1500.0,\"power\":12.0,\"temperature_imputed\":true,\"vibration_imputed\":false,\"pressure_imputed\":false,\"rpm_imputed\":false,\"power_imputed\":false},{\"timestamp\":\"2014-01-14T11:00:00\",\"machine_id\":\"M001\",\"operating_mode\":\"NORMAL\",\"temperature\":null,\"vibration\":0.3,\"pressure\":5.0,\"rpm\":1500.0,\"power\":12.0,\"temperature_imputed\":true,\"vibration_imputed\":false,\"pressure_imputed\":false,\"rpm_imputed\":false,\"power_imputed\":false}]}"
+  },
+  "int_values": {
+    "records": [
+      {
+        "timestamp": "2014-01-14T10:00:00",
+        "machine_id": "M001",
+        "operating_mode": "NORMAL",
+        "temperature": 70,
+        "vibration": 0.3,
+        "pressure": 5.0,
+        "rpm": 1500,
+        "power": 12.0
+      }
+    ],
+    "status": 200,
+    "body": "{\"status\":\"success\",\"message\":\"Chunk validated and imputed: 1 record(s).\",\"accepted\":1,\"machines\":[\"M001\"],\"imputed_per_sensor\":{\"temperature\":0,\"vibration\":0,\"pressure\":0,\"rpm\":0,\"power\":0},\"still_null\":{\"temperature\":0,\"vibration\":0,\"pressure\":0,\"rpm\":0,\"power\":0},\"records\":[{\"timestamp\":\"2014-01-14T10:00:00\",\"machine_id\":\"M001\",\"operating_mode\":\"NORMAL\",\"temperature\":70.0,\"vibration\":0.3,\"pressure\":5.0,\"rpm\":1500.0,\"power\":12.0,\"temperature_imputed\":false,\"vibration_imputed\":false,\"pressure_imputed\":false,\"rpm_imputed\":false,\"power_imputed\":false}]}"
+  },
+  "bad_mode": {
+    "records": [
+      {
+        "timestamp": "2014-01-14T10:00:00",
+        "machine_id": "M001",
+        "operating_mode": "banana",
+        "temperature": 70.0,
+        "vibration": 0.3,
+        "pressure": 5.0,
+        "rpm": 1500.0,
+        "power": 12.0
+      }
+    ],
+    "status": 422,
+    "body": "{\"status\":\"rejected\",\"stage\":\"validation\",\"message\":\"Chunk rejected: 1 validation error(s). Nothing was passed to M2.\",\"errors\":[{\"record_index\":0,\"field\":\"operating_mode\",\"error_type\":\"literal_error\",\"problem\":\"record 0, field 'operating_mode': Input should be 'HIGH_LOAD', 'NORMAL', 'IDLE' or 'OVERLOAD'\"}]}"
+  },
+  "bad_ts": {
+    "records": [
+      {
+        "timestamp": "nope",
+        "machine_id": "M001",
+        "operating_mode": "NORMAL",
+        "temperature": 70.0,
+        "vibration": 0.3,
+        "pressure": 5.0,
+        "rpm": 1500.0,
+        "power": 12.0
+      }
+    ],
+    "status": 422,
+    "body": "{\"status\":\"rejected\",\"stage\":\"validation\",\"message\":\"Chunk rejected: 1 validation error(s). Nothing was passed to M2.\",\"errors\":[{\"record_index\":0,\"field\":\"timestamp\",\"error_type\":\"datetime_from_date_parsing\",\"problem\":\"record 0, field 'timestamp': Input should be a valid datetime or date, input is too short\"}]}"
+  },
+  "empty": {
+    "records": [],
+    "status": 422,
+    "body": "{\"status\":\"rejected\",\"stage\":\"validation\",\"message\":\"Chunk rejected: 1 validation error(s). Nothing was passed to M2.\",\"errors\":[{\"record_index\":null,\"field\":\"records\",\"error_type\":\"too_short\",\"problem\":\"'records': List should have at least 1 item after validation, not 0\"}]}"
+  },
+  "same_ts_two_machines": {
+    "records": [
+      {
+        "timestamp": "2014-01-14T10:00:00",
+        "machine_id": "M001",
+        "operating_mode": "NORMAL",
+        "temperature": 70.0,
+        "vibration": 0.3,
+        "pressure": 5.0,
+        "rpm": 1500.0,
+        "power": 12.0
+      },
+      {
+        "timestamp": "2014-01-14T10:00:00",
+        "machine_id": "M002",
+        "operating_mode": "NORMAL",
+        "temperature": null,
+        "vibration": 0.3,
+        "pressure": 5.0,
+        "rpm": 1500.0,
+        "power": 12.0
+      },
+      {
+        "timestamp": "2014-01-14T11:00:00",
+        "machine_id": "M002",
+        "operating_mode": "NORMAL",
+        "temperature": 70.0,
+        "vibration": 0.3,
+        "pressure": 5.0,
+        "rpm": 1500.0,
+        "power": 12.0
+      }
+    ],
+    "status": 200,
+    "body": "{\"status\":\"success\",\"message\":\"Chunk validated and imputed: 3 record(s).\",\"accepted\":3,\"machines\":[\"M001\",\"M002\"],\"imputed_per_sensor\":{\"temperature\":1,\"vibration\":0,\"pressure\":0,\"rpm\":0,\"power\":0},\"still_null\":{\"temperature\":0,\"vibration\":0,\"pressure\":0,\"rpm\":0,\"power\":0},\"records\":[{\"timestamp\":\"2014-01-14T10:00:00\",\"machine_id\":\"M001\",\"operating_mode\":\"NORMAL\",\"temperature\":70.0,\"vibration\":0.3,\"pressure\":5.0,\"rpm\":1500.0,\"power\":12.0,\"temperature_imputed\":false,\"vibration_imputed\":false,\"pressure_imputed\":false,\"rpm_imputed\":false,\"power_imputed\":false},{\"timestamp\":\"2014-01-14T10:00:00\",\"machine_id\":\"M002\",\"operating_mode\":\"NORMAL\",\"temperature\":70.0,\"vibration\":0.3,\"pressure\":5.0,\"rpm\":1500.0,\"power\":12.0,\"temperature_imputed\":true,\"vibration_imputed\":false,\"pressure_imputed\":false,\"rpm_imputed\":false,\"power_imputed\":false},{\"timestamp\":\"2014-01-14T11:00:00\",\"machine_id\":\"M002\",\"operating_mode\":\"NORMAL\",\"temperature\":70.0,\"vibration\":0.3,\"pressure\":5.0,\"rpm\":1500.0,\"power\":12.0,\"temperature_imputed\":false,\"vibration_imputed\":false,\"pressure_imputed\":false,\"rpm_imputed\":false,\"power_imputed\":false}]}"
+  }
+}
