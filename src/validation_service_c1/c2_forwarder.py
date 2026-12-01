@@ -1,22 +1,206 @@
-"""Delivery of C1's per-machine requests to C2 (skeleton for the failing tests)."""
+"""Delivery of C1's per-machine requests to C2, without any web framework.
 
+The forwarder POSTs each ``MachineDataRequest`` to ``{C2_URL}/api/v1/data``. It
+owns its asyncio loop in one daemon thread, so it starts, stops and is tested
+without FastAPI (D-01, D-02). The public API is synchronous: ``submit`` is
+thread-safe and never blocks (D-03). The body that goes to C2 always comes from
+``RequestBase.to_wire_json()`` at submit time (WR-01), so a request that was
+changed in place after it was built is refused instead of sent. Environment
+variables are read only when ``config_from_env`` / ``build_forwarder_from_env``
+is called, never at import.
+"""
+
+import asyncio
+import logging
+import os
+import random
+import threading
+import time
+import zlib
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from http import HTTPStatus
+from urllib.parse import urlsplit
 
 import httpx2
 
 from .c2_client.models import MachineDataRequest
 
+logger = logging.getLogger("uvicorn.error")
+
+C2_DATA_PATH = "/api/v1/data"
+THREAD_NAME = "c2-forwarder"
+
+DEFAULT_CONNECT_TIMEOUT_S = 3.0
+DEFAULT_READ_TIMEOUT_S = 10.0
+DEFAULT_WRITE_TIMEOUT_S = 5.0
+DEFAULT_POOL_TIMEOUT_S = 5.0
+DEFAULT_MAX_ATTEMPTS = 10
+DEFAULT_MAX_TOTAL_S = 120.0
+DEFAULT_BACKOFF_BASE_S = 1.0
+DEFAULT_BACKOFF_CAP_S = 30.0
+DEFAULT_QUEUE_SIZE = 1000
+DEFAULT_WORKERS = 4
+DEFAULT_STATS_INTERVAL_S = 60.0
+# Azure gives custom containers only seconds before SIGKILL, so no drain by default.
+DEFAULT_SHUTDOWN_DRAIN_S = 0.0
+
+# Only a short, repr()-quoted piece of C2's answer is logged, so line breaks in it
+# cannot forge log lines.
+RESPONSE_DETAIL_MAX_CHARS = 200
+STOP_JOIN_TIMEOUT_S = 10.0
+
+# build_failed belongs to the OBS-01 outcome vocabulary, but the code path that
+# raises it (a payload build failure, DELV-07) is Phase 3's. It is listed now so
+# the counter shape does not change later.
+COUNTER_KEYS = (
+    "submitted",
+    "delivered",
+    "rejected_by_c2",
+    "gave_up",
+    "dropped",
+    "retries",
+    "build_failed",
+)
+
 
 @dataclass(frozen=True, slots=True)
 class ForwarderConfig:
-    """Settings of the forwarder (skeleton)."""
+    """Settings of one forwarder.
+
+    Attributes:
+        url: Full endpoint, already ending in ``/api/v1/data``.
+        connect_timeout_s: HTTP connect timeout in seconds.
+        read_timeout_s: HTTP read timeout in seconds.
+        write_timeout_s: HTTP write timeout in seconds.
+        pool_timeout_s: Timeout for getting a pooled connection in seconds.
+        max_attempts: Maximum HTTP attempts per payload.
+        max_total_s: Time budget per payload, counted from its first attempt.
+        backoff_base_s: First backoff ceiling in seconds.
+        backoff_cap_s: Largest backoff ceiling in seconds.
+        queue_size: Maximum number of accepted payloads not yet finished.
+        workers: Number of delivery workers (shards).
+        stats_interval_s: Interval of the periodic counters log line.
+        shutdown_drain_s: How long stop() waits for pending payloads (0 = no wait).
+    """
 
     url: str
+    connect_timeout_s: float = DEFAULT_CONNECT_TIMEOUT_S
+    read_timeout_s: float = DEFAULT_READ_TIMEOUT_S
+    write_timeout_s: float = DEFAULT_WRITE_TIMEOUT_S
+    pool_timeout_s: float = DEFAULT_POOL_TIMEOUT_S
+    max_attempts: int = DEFAULT_MAX_ATTEMPTS
+    max_total_s: float = DEFAULT_MAX_TOTAL_S
+    backoff_base_s: float = DEFAULT_BACKOFF_BASE_S
+    backoff_cap_s: float = DEFAULT_BACKOFF_CAP_S
+    queue_size: int = DEFAULT_QUEUE_SIZE
+    workers: int = DEFAULT_WORKERS
+    stats_interval_s: float = DEFAULT_STATS_INTERVAL_S
+    shutdown_drain_s: float = DEFAULT_SHUTDOWN_DRAIN_S
+
+
+@dataclass(frozen=True, slots=True)
+class _Item:
+    """One queued payload; the same bytes are sent on every attempt."""
+
+    machine_id: str
+    chunk_id: str
+    body: bytes
+
+
+@dataclass(slots=True)
+class _Progress:
+    """What a delivery has done so far, readable by a cancellation handler."""
+
+    attempts: int = 0
+    last_status: int | str | None = None
+
+
+def shard_for(machine_id: str, workers: int) -> int:
+    """Map a machine to a worker so one machine always uses the same worker.
+
+    Python's built-in ``hash`` is salted per process, so it is never used here.
+
+    Args:
+        machine_id: Machine id such as ``M007``.
+        workers: Number of workers.
+
+    Returns:
+        The worker index, from 0 to workers - 1.
+    """
+    number = machine_id[1:]
+    if machine_id[:1] == "M" and number.isascii() and number.isdigit():
+        return int(number) % workers
+    return zlib.crc32(machine_id.encode()) % workers
+
+
+def config_from_env(environ: Mapping[str, str]) -> ForwarderConfig | None:
+    """Read the forwarder settings from a mapping of environment variables.
+
+    Args:
+        environ: The variables to read, normally ``os.environ``.
+
+    Returns:
+        The settings, or None when ``C2_URL`` is unset or blank (forwarding is
+        disabled, one INFO line is logged).
+    """
+    base = environ.get("C2_URL", "").strip().rstrip("/")
+    if not base:
+        logger.info("C2 forwarding disabled: C2_URL is not set")
+        return None
+    return ForwarderConfig(url=base + C2_DATA_PATH)
+
+
+def build_forwarder_from_env(
+    environ: Mapping[str, str] | None = None,
+    transport: httpx2.AsyncBaseTransport | None = None,
+    sleep: Callable[[float], Awaitable[None]] | None = None,
+    clock: Callable[[], float] | None = None,
+    rng: Callable[[], float] | None = None,
+) -> "C2Forwarder | None":
+    """Build a forwarder from environment variables, or None when disabled.
+
+    Args:
+        environ: The variables to read. ``os.environ`` is read, at call time, only
+            when this is None.
+        transport: Replacement HTTP transport (tests pass a mock).
+        sleep: Replacement for the backoff sleep (tests pass a fake).
+        clock: Replacement for the monotonic clock (tests pass a fake).
+        rng: Replacement for the jitter source, returning a float in [0, 1].
+
+    Returns:
+        A forwarder that is not started yet, or None when forwarding is disabled.
+    """
+    config = config_from_env(os.environ if environ is None else environ)
+    if config is None:
+        return None
+    return C2Forwarder(config, transport=transport, sleep=sleep, clock=clock, rng=rng)
+
+
+async def _real_sleep(delay: float) -> None:
+    await asyncio.sleep(delay)
+
+
+def _target_for_log(url: str) -> str:
+    """Return scheme, host and port only, so userinfo, path and query stay out."""
+    parts = urlsplit(url)
+    host = parts.hostname or "?"
+    if ":" in host:
+        host = f"[{host}]"
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    return f"{parts.scheme}://{host}" + (f":{port}" if port else "")
 
 
 class C2Forwarder:
-    """Forwarder skeleton: every method is still to be written."""
+    """Delivers requests to C2 from its own asyncio loop in one daemon thread.
+
+    ``submit`` may be called from any thread and never blocks or raises.
+    ``start`` and ``stop`` block their caller briefly (start waits until the loop
+    is ready, stop joins the thread), which matters for Phase 3's lifespan hook.
+    """
 
     def __init__(
         self,
@@ -26,34 +210,350 @@ class C2Forwarder:
         clock: Callable[[], float] | None = None,
         rng: Callable[[], float] | None = None,
     ):
-        self.config = config
+        """Prepare a forwarder; nothing runs until ``start``.
+
+        Args:
+            config: The settings.
+            transport: Replacement HTTP transport (tests pass a mock).
+            sleep: Replacement for the backoff sleep (tests pass a fake).
+            clock: Replacement for the monotonic clock (tests pass a fake).
+            rng: Replacement for the jitter source, returning a float in [0, 1].
+        """
+        self._config = config
+        self._transport = transport
+        self._sleep = sleep or _real_sleep
+        self._clock = clock or time.monotonic
+        self._rng = rng or random.random
+        self._lock = threading.Lock()
+        self._idle = threading.Condition(self._lock)
+        self._ready = threading.Event()
+        self._state = "new"
+        self._pending = 0
+        self._counters = dict.fromkeys(COUNTER_KEYS, 0)
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._thread: threading.Thread | None = None
+        self._stop_event: asyncio.Event | None = None
+        self._queues: list[asyncio.Queue[_Item]] = []
+        # Created inside the forwarder loop, so its pool belongs to that loop.
+        self._client: httpx2.AsyncClient | None = None
+        self._startup_error: BaseException | None = None
+
+    @property
+    def config(self) -> ForwarderConfig:
+        """The settings this forwarder was built with."""
+        return self._config
 
     def start(self) -> None:
-        """Start the forwarder."""
-        raise NotImplementedError
+        """Start the loop thread and wait until it is ready.
+
+        Returns at once when already running. Blocks for milliseconds.
+
+        Raises:
+            RuntimeError: If the forwarder was stopped, or the loop failed to start.
+        """
+        with self._lock:
+            if self._state == "running":
+                return
+            if self._state != "new":
+                raise RuntimeError("a stopped C2Forwarder cannot be restarted")
+            self._state = "running"
+            self._thread = threading.Thread(
+                target=self._run, name=THREAD_NAME, daemon=True
+            )
+            self._thread.start()
+        ready = self._ready.wait(STOP_JOIN_TIMEOUT_S)
+        if self._startup_error is not None or not ready:
+            with self._lock:
+                self._state = "stopped"
+            raise RuntimeError("the C2 forwarder did not start") from (
+                self._startup_error
+            )
+        config = self._config
+        logger.info(
+            "C2 forwarder started: target=%s workers=%d queue_size=%d "
+            "max_attempts=%d max_total_s=%s",
+            _target_for_log(config.url),
+            config.workers,
+            config.queue_size,
+            config.max_attempts,
+            config.max_total_s,
+        )
 
     def submit(self, request: MachineDataRequest) -> bool:
-        """Hand one request over."""
-        raise NotImplementedError
+        """Hand one request over for delivery. Thread-safe, non-blocking, no raise.
+
+        The body is serialised here with ``to_wire_json`` (which validates the
+        request's current content again) and queued as immutable bytes.
+
+        Args:
+            request: The request built for one machine.
+
+        Returns:
+            True when the request was accepted; False when it was dropped (the
+            drop is logged once at ERROR).
+        """
+        with self._lock:
+            self._counters["submitted"] += 1
+        try:
+            body = request.to_wire_json().encode()
+            item = _Item(request.machine_id, request.chunk_id, body)
+        except Exception as exc:  # noqa: BLE001 - submit must never raise (D-03)
+            # No traceback: a validation error would quote the readings.
+            self._terminal(
+                (
+                    str(getattr(request, "chunk_id", "-")),
+                    str(getattr(request, "machine_id", "-")),
+                ),
+                "dropped",
+                0,
+                None,
+                reason="invalid_request",
+                detail=repr(_error_summary(exc)),
+                accepted=False,
+            )
+            return False
+        reason = None
+        with self._lock:
+            loop = self._loop
+            if self._state != "running" or loop is None:
+                reason = "not_running"
+            else:
+                # Scheduled while holding the lock, so every accepted item is on
+                # the loop before any stop callback (no orphaned items).
+                try:
+                    loop.call_soon_threadsafe(self._enqueue, item)
+                except RuntimeError:
+                    reason = "not_running"
+                else:
+                    self._pending += 1
+        if reason is not None:
+            self._terminal(item, "dropped", 0, None, reason=reason, accepted=False)
+            return False
+        return True
 
     def wait_idle(self, timeout: float) -> bool:
-        """Wait until nothing is pending."""
-        raise NotImplementedError
+        """Wait until every accepted payload has reached a terminal outcome.
+
+        Args:
+            timeout: Longest wait in seconds.
+
+        Returns:
+            True when nothing is pending, False when the timeout passed first.
+        """
+        with self._idle:
+            return self._idle.wait_for(lambda: self._pending == 0, timeout)
 
     def counters(self) -> dict[str, int]:
-        """Return the counters."""
-        raise NotImplementedError
+        """Return a copy of the counters, in COUNTER_KEYS order."""
+        with self._lock:
+            return {key: self._counters[key] for key in COUNTER_KEYS}
 
     def stop(self) -> None:
-        """Stop the forwarder."""
+        """Stop the loop thread, close the HTTP client and wait for the thread.
+
+        Safe to call more than once. Blocks for up to STOP_JOIN_TIMEOUT_S.
+
+        Raises:
+            RuntimeError: If called from the forwarder thread (it would deadlock).
+        """
+        if self._thread is not None and threading.current_thread() is self._thread:
+            raise RuntimeError("stop() must not be called from the forwarder thread")
+        with self._lock:
+            thread = self._thread
+            if self._state == "new":
+                self._state = "stopped"
+                return
+            if self._state == "running":
+                self._state = "stopping"
+                loop, stop_event = self._loop, self._stop_event
+                if loop is not None and stop_event is not None:
+                    try:
+                        loop.call_soon_threadsafe(stop_event.set)
+                    except RuntimeError:
+                        pass
+        if thread is None:
+            return
+        thread.join(STOP_JOIN_TIMEOUT_S)
+        if thread.is_alive():
+            logger.error(
+                "C2 forwarder thread did not stop within %ss", STOP_JOIN_TIMEOUT_S
+            )
+            return
+        with self._lock:
+            self._state = "stopped"
+
+    def _run(self) -> None:
+        try:
+            asyncio.run(self._main())
+        except Exception:
+            logger.exception("C2 forwarder loop ended unexpectedly")
+        finally:
+            self._ready.set()
+
+    async def _main(self) -> None:
+        config = self._config
+        workers: list[asyncio.Task[None]] = []
+        client: httpx2.AsyncClient | None = None
+        try:
+            self._loop = asyncio.get_running_loop()
+            self._stop_event = asyncio.Event()
+            # The bound is enforced in submit, so the queues are unbounded.
+            self._queues = [asyncio.Queue() for _ in range(config.workers)]
+            # No TLS argument on purpose: httpx2 keeps checking certificates.
+            client = httpx2.AsyncClient(
+                transport=self._transport,
+                timeout=httpx2.Timeout(
+                    connect=config.connect_timeout_s,
+                    read=config.read_timeout_s,
+                    write=config.write_timeout_s,
+                    pool=config.pool_timeout_s,
+                ),
+                follow_redirects=False,
+                limits=httpx2.Limits(max_connections=config.workers),
+            )
+            self._client = client
+            workers = [
+                asyncio.create_task(self._worker(index))
+                for index in range(config.workers)
+            ]
+        except Exception as exc:  # noqa: BLE001 - reported to start()
+            self._startup_error = exc
+            self._ready.set()
+            if client is not None:
+                await client.aclose()
+            return
+        stop_event = self._stop_event
+        self._ready.set()
+        await stop_event.wait()
+        for worker in workers:
+            worker.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
+        await client.aclose()
+
+    def _enqueue(self, item: _Item) -> None:
+        """Put an accepted item on its shard's queue (runs on the loop thread)."""
+        self._queues[shard_for(item.machine_id, self._config.workers)].put_nowait(item)
+
+    async def _worker(self, index: int) -> None:
+        queue = self._queues[index]
+        while True:
+            item = await queue.get()
+            progress = _Progress()
+            try:
+                await self._deliver(item, progress)
+            except Exception:  # noqa: BLE001 - a bug must not kill the worker
+                # CancelledError is a BaseException, so it passes through.
+                self._terminal(
+                    item,
+                    "gave_up",
+                    progress.attempts,
+                    progress.last_status,
+                    reason="internal_error",
+                    exc_info=True,
+                )
+
+    async def _deliver(self, item: _Item, progress: _Progress) -> None:
+        """Send one payload once (the retry loop is added in the next step)."""
+        client = self._client
+        if client is None:
+            raise RuntimeError("the HTTP client is not running")
+        progress.attempts += 1
+        try:
+            response = await client.post(
+                self._config.url,
+                content=item.body,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Chunk-Id": item.chunk_id,
+                },
+            )
+        except httpx2.TransportError as exc:
+            status = type(exc).__name__
+            progress.last_status = status
+            self._terminal(item, "gave_up", progress.attempts, status)
+            return
+        status_code = response.status_code
+        progress.last_status = status_code
+        if HTTPStatus.OK <= status_code < HTTPStatus.MULTIPLE_CHOICES:
+            self._terminal(item, "delivered", progress.attempts, status_code)
+            return
+        self._terminal(
+            item,
+            "rejected_by_c2",
+            progress.attempts,
+            status_code,
+            detail=repr(response.text[:RESPONSE_DETAIL_MAX_CHARS]),
+        )
+
+    def _terminal(
+        self,
+        item: _Item | tuple[str, str],
+        outcome: str,
+        attempts: int,
+        status: int | str | None,
+        reason: str | None = None,
+        detail: str | None = None,
+        accepted: bool = True,
+        exc_info: bool = False,
+    ) -> None:
+        """Count and log the one terminal outcome of a payload (OBS-01).
+
+        This is the only place that logs an outcome. Nothing is awaited after it
+        is called, so a cancellation cannot log a second outcome for the item.
+
+        Args:
+            item: The queued item, or (chunk_id, machine_id) for a submit-time drop.
+            outcome: delivered, rejected_by_c2, gave_up or dropped.
+            attempts: HTTP attempts made.
+            status: Last HTTP status, exception class name, or None.
+            reason: Why the payload gave up or was dropped.
+            detail: Already quoted text from C2's answer.
+            accepted: False for a drop at submit (the payload was never pending).
+            exc_info: Attach the current traceback to the log record.
+        """
+        if isinstance(item, _Item):
+            chunk_id, machine_id = item.chunk_id, item.machine_id
+        else:
+            chunk_id, machine_id = item
+        with self._idle:
+            self._counters[outcome] += 1
+            if accepted:
+                self._pending -= 1
+                self._idle.notify_all()
+        message = (
+            f"C2 outcome={outcome} chunk_id={chunk_id} machine_id={machine_id} "
+            f"attempts={attempts} status={'-' if status is None else status}"
+        )
+        if reason is not None:
+            message += f" reason={reason}"
+        if detail is not None:
+            message += f" detail={detail}"
+        logger.log(
+            logging.INFO if outcome == "delivered" else logging.ERROR,
+            message,
+            extra={
+                "outcome": outcome,
+                "chunk_id": chunk_id,
+                "machine_id": machine_id,
+                "attempts": attempts,
+                "status": status,
+                "reason": reason,
+            },
+            exc_info=exc_info,
+        )
 
 
-def build_forwarder_from_env(
-    environ: Mapping[str, str] | None = None,
-    transport: httpx2.AsyncBaseTransport | None = None,
-    sleep: Callable[[float], Awaitable[None]] | None = None,
-    clock: Callable[[], float] | None = None,
-    rng: Callable[[], float] | None = None,
-) -> C2Forwarder | None:
-    """Build a forwarder from the environment (skeleton)."""
-    raise NotImplementedError
+def _error_summary(exc: Exception) -> str:
+    """Describe an exception without quoting the data it was raised for."""
+    errors = getattr(exc, "errors", None)
+    if callable(errors):
+        try:
+            parts = [
+                f"{'.'.join(str(p) for p in error['loc'])}: {error['msg']}"
+                for error in errors(include_input=False, include_url=False)
+            ]
+        except Exception:  # noqa: BLE001 - best effort, falls back to the name
+            parts = []
+        if parts:
+            return "; ".join(parts)[:RESPONSE_DETAIL_MAX_CHARS]
+    return type(exc).__name__
