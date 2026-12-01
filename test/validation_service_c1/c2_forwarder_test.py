@@ -23,8 +23,10 @@ from validation_service_c1.c2_client.models import MachineDataRequest
 from validation_service_c1.c2_contract import build_c2_requests
 from validation_service_c1.c2_forwarder import (
     COUNTER_KEYS,
+    RESPONSE_BODY_MAX_BYTES,
     C2Forwarder,
     ForwarderConfig,
+    _discard_body,
     backoff_delay,
     build_forwarder_from_env,
     classify,
@@ -559,6 +561,85 @@ def test_unexpected_exception_gives_up_and_the_worker_keeps_running(forwarders, 
     assert by_chunk[second.chunk_id].outcome == "delivered"
 
 
+async def never_answers(http_request: httpx2.Request) -> httpx2.Response:
+    """A C2 that accepts the request and never replies."""
+    await asyncio.Event().wait()
+    return httpx2.Response(200)
+
+
+async def trickling_answer(http_request: httpx2.Request) -> httpx2.Response:
+    """A C2 whose answer never ends: a byte arrives long before any read timeout."""
+
+    async def body():
+        while True:
+            await asyncio.sleep(0.001)
+            yield b"."
+
+    return httpx2.Response(200, content=body())
+
+
+def tight_config(**overrides: Any) -> ForwarderConfig:
+    """Return a config whose per-attempt deadline is 0.04 s (four 0.01 s timeouts)."""
+    return ForwarderConfig(
+        url=C2_URL,
+        connect_timeout_s=0.01,
+        read_timeout_s=0.01,
+        write_timeout_s=0.01,
+        pool_timeout_s=0.01,
+        **overrides,
+    )
+
+
+def test_attempt_without_an_answer_is_cut_off_and_retried(forwarders, caplog):
+    """WR-01, T-02-12: one attempt has a hard deadline, then it is retried."""
+    caplog.set_level(logging.DEBUG, logger="uvicorn.error")
+    config = tight_config(max_attempts=2, max_total_s=10_000.0)
+    forwarder = forwarders(never_answers, config=config)
+    deliver(forwarder, make_request())
+
+    (record,) = outcome_records(caplog)
+    assert record.outcome == "gave_up"
+    assert record.reason == "max_attempts"
+    assert record.attempts == 2
+    assert record.status == "AttemptTimeout"
+    assert forwarder.counters()["retries"] == 1
+
+
+def test_endless_body_after_the_status_line_ends_the_attempt_with_that_status(
+    forwarders, caplog
+):
+    """WR-01: a trickled body cannot hold the worker; the 2xx already received stands."""
+    caplog.set_level(logging.DEBUG, logger="uvicorn.error")
+    config = tight_config()
+    forwarder = forwarders(trickling_answer, config=config)
+    deliver(forwarder, make_request())
+
+    (record,) = outcome_records(caplog)
+    assert record.outcome == "delivered"
+    assert record.attempts == 1
+    assert record.status == 200
+    assert forwarder.counters()["retries"] == 0
+
+
+def test_unused_response_body_is_read_only_up_to_the_cap():
+    """WR-01: a huge answer is not held in memory; reading stops at the cap."""
+    yielded: list[int] = []
+
+    async def body():
+        for _ in range(10_000):
+            yielded.append(1)
+            yield b"x" * 1024
+
+    async def run() -> None:
+        response = httpx2.Response(200, content=body())
+        await _discard_body(response)
+        await response.aclose()
+
+    asyncio.run(run())
+
+    assert len(yielded) == RESPONSE_BODY_MAX_BYTES // 1024
+
+
 def wait_for(predicate: Callable[[], bool], timeout: float = 5.0) -> bool:
     """Poll a condition with bounded Event waits (never a blocking sleep)."""
     pause = threading.Event()
@@ -843,12 +924,6 @@ def test_same_request_submitted_twice_is_sent_twice(forwarders, caplog):
     assert [r.outcome for r in records] == ["delivered", "delivered"]
     assert [r.chunk_id for r in records] == [request.chunk_id] * 2
     assert forwarder.counters()["delivered"] == 2
-
-
-async def never_answers(http_request: httpx2.Request) -> httpx2.Response:
-    """A C2 that accepts the request and never replies."""
-    await asyncio.Event().wait()
-    return httpx2.Response(200)
 
 
 def build_with_transport(

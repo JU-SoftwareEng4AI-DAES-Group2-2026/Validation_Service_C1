@@ -53,6 +53,8 @@ RESPONSE_DETAIL_MAX_CHARS = 200
 # request ("input"), which holds sensor readings (T-02-14). Only these two headers
 # are described, repr()-quoted and cut, so line breaks in them cannot forge lines.
 RESPONSE_HEADER_MAX_CHARS = 60
+# Most bytes of C2's answer that are read; the body is not used (see above).
+RESPONSE_BODY_MAX_BYTES = 64 * 1024
 STOP_JOIN_TIMEOUT_S = 10.0
 
 ENV_VARS = (
@@ -423,6 +425,23 @@ async def _real_sleep(delay: float) -> None:
     await asyncio.sleep(delay)
 
 
+async def _discard_body(response: httpx2.Response) -> None:
+    """Read at most RESPONSE_BODY_MAX_BYTES of an answer that is not used.
+
+    A small body is read completely so the connection can be reused; a larger
+    one is left unread and the connection is closed with the response, so a huge
+    body is never held in memory (WR-01). A response whose body a test transport
+    already buffered has nothing left to read.
+    """
+    if response.is_stream_consumed:
+        return
+    read = 0
+    async for chunk in response.aiter_raw():
+        read += len(chunk)
+        if read >= RESPONSE_BODY_MAX_BYTES:
+            break
+
+
 def _target_for_log(url: str) -> str:
     """Return scheme, host and port only, so userinfo, path and query stay out."""
     parts = urlsplit(url)
@@ -456,7 +475,9 @@ class C2Forwarder:
 
     Accepted limit (T-02-12): inside one shard a payload that always fails holds
     its worker for about 138 s with the default settings (120 s retry budget plus
-    the last attempt's timeouts), which delays the other machines on that shard.
+    the last attempt, which is cut off after the sum of its four timeouts, 18 s by
+    default, even when C2 trickles its answer), which delays the other machines
+    on that shard.
     """
 
     def __init__(
@@ -783,31 +804,52 @@ class C2Forwarder:
         if client is None:
             raise RuntimeError("the HTTP client is not running")
         config = self._config
+        # httpx limits each operation, not the whole exchange: a C2 that trickles
+        # its answer would never trip a read timeout. This is the hard bound for
+        # one attempt (WR-01).
+        attempt_deadline_s = (
+            config.connect_timeout_s
+            + config.write_timeout_s
+            + config.read_timeout_s
+            + config.pool_timeout_s
+        )
         started = self._clock()
         while True:
             progress.attempts += 1
             retry_after: float | None = None
             detail: str | None = None
+            status: int | str | None = None
+            verdict: Literal["delivered", "retry", "rejected"] = "retry"
             try:
-                response = await client.post(
-                    config.url,
-                    content=item.body,
-                    headers={
-                        "Content-Type": "application/json",
-                        "X-Chunk-Id": item.chunk_id,
-                    },
-                )
-            except httpx2.TransportError as exc:
-                verdict = "retry"
-                status: int | str = type(exc).__name__
-            else:
-                status = response.status_code
-                verdict = classify(status)
-                if verdict != "delivered":
-                    detail = _response_detail(response)
-                if verdict == "retry":
-                    retry_after = retry_after_seconds(
-                        response.headers.get("Retry-After")
+                async with (
+                    asyncio.timeout(attempt_deadline_s),
+                    client.stream(
+                        "POST",
+                        config.url,
+                        content=item.body,
+                        headers={
+                            "Content-Type": "application/json",
+                            "X-Chunk-Id": item.chunk_id,
+                        },
+                    ) as response,
+                ):
+                    status = response.status_code
+                    verdict = classify(status)
+                    if verdict != "delivered":
+                        detail = _response_detail(response)
+                    if verdict == "retry":
+                        retry_after = retry_after_seconds(
+                            response.headers.get("Retry-After")
+                        )
+                    await _discard_body(response)
+            except (TimeoutError, httpx2.TransportError) as exc:
+                # A failure after C2's status line arrived does not undo that
+                # answer; only a failure before it makes the attempt a retry.
+                if status is None:
+                    status = (
+                        "AttemptTimeout"
+                        if isinstance(exc, TimeoutError)
+                        else type(exc).__name__
                     )
             progress.last_status = status
             if verdict == "delivered":
