@@ -483,6 +483,8 @@ class C2Forwarder:
         self._ready = threading.Event()
         self._state = "new"
         self._pending = 0
+        # Payloads logged as dropped reason=shutdown; this is the undelivered count.
+        self._shutdown_drops = 0
         self._counters = dict.fromkeys(COUNTER_KEYS, 0)
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
@@ -610,7 +612,20 @@ class C2Forwarder:
     def stop(self, drain_timeout: float | None = None) -> None:
         """Stop the loop thread, close the HTTP client and wait for the thread.
 
-        Safe to call more than once. Blocks for up to STOP_JOIN_TIMEOUT_S.
+        New submits are refused at once. With a drain above 0 this first waits
+        until every accepted payload is finished or the drain has passed (it
+        returns as soon as nothing is pending). Whatever is still undelivered is
+        then logged one by one as ``dropped reason=shutdown`` and counted in the
+        ``undelivered`` line. Safe to call more than once; only the call that
+        stops a running forwarder logs. Blocks the caller for the drain plus a few
+        milliseconds, and for at most STOP_JOIN_TIMEOUT_S for the thread. Phase 3
+        calls it from the lifespan; wrap it in a thread if a drain is ever
+        enabled, because the wait would block the event loop it runs on.
+
+        Args:
+            drain_timeout: Seconds to wait for pending payloads. None uses
+                ``config.shutdown_drain_s`` (0 by default: Azure gives custom
+                containers only seconds before SIGKILL).
 
         Raises:
             RuntimeError: If called from the forwarder thread (it would deadlock).
@@ -622,16 +637,27 @@ class C2Forwarder:
             if self._state == "new":
                 self._state = "stopped"
                 return
-            if self._state == "running":
+            was_running = self._state == "running"
+            if was_running:
+                # New submits now drop with not_running.
                 self._state = "stopping"
+        if thread is None:
+            return
+        if was_running:
+            drain = (
+                self._config.shutdown_drain_s
+                if drain_timeout is None
+                else drain_timeout
+            )
+            if drain > 0:
+                self.wait_idle(drain)
+            with self._lock:
                 loop, stop_event = self._loop, self._stop_event
                 if loop is not None and stop_event is not None:
                     try:
                         loop.call_soon_threadsafe(stop_event.set)
                     except RuntimeError:
-                        pass
-        if thread is None:
-            return
+                        pass  # the loop is already closed, so it has stopped
         thread.join(STOP_JOIN_TIMEOUT_S)
         if thread.is_alive():
             logger.error(
@@ -640,6 +666,14 @@ class C2Forwarder:
             return
         with self._lock:
             self._state = "stopped"
+            undelivered = self._shutdown_drops
+        if was_running:
+            logger.log(
+                logging.ERROR if undelivered else logging.INFO,
+                "C2 forwarder stopped: undelivered=%d",
+                undelivered,
+                extra={"undelivered": undelivered},
+            )
 
     def _run(self) -> None:
         try:
@@ -687,6 +721,14 @@ class C2Forwarder:
         for worker in workers:
             worker.cancel()
         await asyncio.gather(*workers, return_exceptions=True)
+        # Whatever no worker took is undelivered; log each exactly once.
+        for queue in self._queues:
+            while True:
+                try:
+                    item = queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+                self._terminal(item, "dropped", 0, None, reason="shutdown")
         await client.aclose()
 
     def _enqueue(self, item: _Item) -> None:
@@ -696,12 +738,23 @@ class C2Forwarder:
     async def _worker(self, index: int) -> None:
         queue = self._queues[index]
         while True:
+            # Cancelled while idle here: nothing was taken, so nothing is logged.
             item = await queue.get()
             progress = _Progress()
             try:
                 await self._deliver(item, progress)
+            except asyncio.CancelledError:
+                # stop() cancelled this delivery. _deliver awaits nothing after
+                # _terminal, so this can never be a second outcome for the item.
+                self._terminal(
+                    item,
+                    "dropped",
+                    progress.attempts,
+                    progress.last_status,
+                    reason="shutdown",
+                )
+                raise
             except Exception:  # noqa: BLE001 - a bug must not kill the worker
-                # CancelledError is a BaseException, so it passes through.
                 self._terminal(
                     item,
                     "gave_up",
@@ -831,6 +884,8 @@ class C2Forwarder:
             chunk_id, machine_id = item
         with self._idle:
             self._counters[outcome] += 1
+            if reason == "shutdown":
+                self._shutdown_drops += 1
             if accepted:
                 self._pending -= 1
                 self._idle.notify_all()
