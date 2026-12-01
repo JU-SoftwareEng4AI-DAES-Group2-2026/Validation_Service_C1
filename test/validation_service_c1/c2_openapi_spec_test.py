@@ -239,6 +239,17 @@ def drift(**overrides: Any) -> dict[str, Any]:
     return {"detected": False, "sensors": [], "since": None, **overrides}
 
 
+def _request(**overrides: Any) -> dict[str, Any]:
+    """Build a valid one-reading request, with ``overrides`` applied."""
+    return {
+        **C2_EXAMPLE,
+        "data_drift": drift(),
+        "readings": [clean_reading()],
+        "chunk_id": "M006-2014-01-14T10:00:00Z",
+        **overrides,
+    }
+
+
 SINCE = "2013-07-15T00:00:00Z"
 ALL_NULL = {sensor: None for sensor in SENSORS}
 ALL_LEFT_MISSING = [flag(sensor, "left_missing") for sensor in SENSORS]
@@ -357,6 +368,44 @@ AGREEMENT_CASES = [
     ("DataDrift", drift(detected=True, sensors=["rpm"], since="2013-07-15"), False),
     ("DataDrift", without(drift(), "since"), False),
     ("MachineDataRequest", C2_EXAMPLE, True),
+    ("MachineDataRequest", _request(), True),
+    # The machine_id range M001..M020 is carried by the spec pattern.
+    (
+        "MachineDataRequest",
+        _request(machine_id="M001", chunk_id="M001-2014-01-14T10:00:00Z"),
+        True,
+    ),
+    (
+        "MachineDataRequest",
+        _request(machine_id="M020", chunk_id="M020-2014-01-14T10:00:00Z"),
+        True,
+    ),
+    (
+        "MachineDataRequest",
+        _request(machine_id="M000", chunk_id="M000-2014-01-14T10:00:00Z"),
+        False,
+    ),
+    (
+        "MachineDataRequest",
+        _request(machine_id="M021", chunk_id="M021-2014-01-14T10:00:00Z"),
+        False,
+    ),
+    (
+        "MachineDataRequest",
+        _request(machine_id="m006", chunk_id="m006-2014-01-14T10:00:00Z"),
+        False,
+    ),
+    # A chunk_id that breaks the pattern: no timestamp, bad shape, lower case.
+    ("MachineDataRequest", _request(chunk_id="M006"), False),
+    ("MachineDataRequest", _request(chunk_id="M006-2014-01-14T10:00:00"), False),
+    ("MachineDataRequest", _request(chunk_id="m006-2014-01-14T10:00:00Z"), False),
+    ("MachineDataRequest", _request(schema_version="1.1"), False),
+    ("MachineDataRequest", _request(model_version=""), False),
+    ("MachineDataRequest", _request(readings=[]), False),
+    ("MachineDataRequest", {**_request(), "surprise": 1}, False),
+    ("MachineDataRequest", without(_request(), "data_drift"), False),
+    ("MachineDataRequest", without(_request(), "model_version"), False),
+    ("MachineDataRequest", without(_request(), "readings"), False),
 ]
 
 
@@ -391,17 +440,6 @@ def test_spec_and_generated_model_give_the_same_verdict(
     """Rules stated in the spec and in the models cannot drift apart."""
     assert jsonschema_accepts(component, instance) is expected_valid
     assert model_accepts(component, instance) is expected_valid
-
-
-def _request(**overrides: Any) -> dict[str, Any]:
-    """Build a valid one-reading request, with ``overrides`` applied."""
-    return {
-        **C2_EXAMPLE,
-        "data_drift": drift(),
-        "readings": [clean_reading()],
-        "chunk_id": "M006-2014-01-14T10:00:00Z",
-        **overrides,
-    }
 
 
 # Rules only the models enforce. The spec checks shape; these need a number's
