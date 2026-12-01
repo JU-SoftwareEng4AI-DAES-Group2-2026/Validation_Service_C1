@@ -547,6 +547,11 @@ class C2Forwarder:
         self._idle = threading.Condition(self._lock)
         self._ready = threading.Event()
         self._state = "new"
+        # How long a stop() that overlaps the first one waits for the thread.
+        self._join_budget_s = STOP_JOIN_TIMEOUT_S
+        # The summary lines of stop() are logged once; see _finish_stop.
+        self._summary_logged = False
+        self._summary_done = threading.Event()
         self._pending = 0
         # Accepted items without an outcome yet, so that nothing is lost when the
         # loop ends without draining (WR-02). Guarded by the lock.
@@ -592,6 +597,9 @@ class C2Forwarder:
         if self._startup_error is not None or not ready:
             with self._lock:
                 self._state = "stopped"
+                # Nothing ran, so there is nothing for stop() to summarise.
+                self._summary_logged = True
+            self._summary_done.set()
             raise RuntimeError("the C2 forwarder did not start") from (
                 self._startup_error
             )
@@ -688,11 +696,16 @@ class C2Forwarder:
         until every accepted payload is finished or the drain has passed (it
         returns as soon as nothing is pending). Whatever is still undelivered is
         then logged one by one as ``dropped reason=shutdown`` and counted in the
-        ``undelivered`` line. Safe to call more than once; only the call that
-        stops a running forwarder logs. Blocks the caller for the drain plus a few
-        milliseconds, and for at most STOP_JOIN_TIMEOUT_S for the thread. Phase 3
-        calls it from the lifespan; wrap it in a thread if a drain is ever
-        enabled, because the wait would block the event loop it runs on.
+        ``undelivered`` line. Safe to call more than once and from several
+        threads: whichever call first sees the thread gone logs the ``undelivered``
+        and the final counters lines, exactly once, even if an earlier call gave
+        up waiting. A call that overlaps the one doing the stop waits for the
+        thread for the drain plus STOP_JOIN_TIMEOUT_S, so it does not report a
+        failure while the drain is still running. Blocks the caller for the drain
+        plus a few milliseconds, and for at most STOP_JOIN_TIMEOUT_S for the
+        thread after the drain. Phase 3 calls it from the lifespan; wrap it in a
+        thread if a drain is ever enabled, because the wait would block the event
+        loop it runs on.
 
         Args:
             drain_timeout: Seconds to wait for pending payloads. None uses
@@ -704,6 +717,7 @@ class C2Forwarder:
         """
         if self._thread is not None and threading.current_thread() is self._thread:
             raise RuntimeError("stop() must not be called from the forwarder thread")
+        drain = 0.0
         with self._lock:
             thread = self._thread
             if self._state == "new":
@@ -713,14 +727,18 @@ class C2Forwarder:
             if was_running:
                 # New submits now drop with not_running.
                 self._state = "stopping"
+                drain = (
+                    self._config.shutdown_drain_s
+                    if drain_timeout is None
+                    else drain_timeout
+                )
+                self._join_budget_s = drain + STOP_JOIN_TIMEOUT_S
+            # The first call waits for the thread after its own drain; a later
+            # call may arrive while that drain is still running.
+            join_timeout = STOP_JOIN_TIMEOUT_S if was_running else self._join_budget_s
         if thread is None:
             return
         if was_running:
-            drain = (
-                self._config.shutdown_drain_s
-                if drain_timeout is None
-                else drain_timeout
-            )
             if drain > 0:
                 self.wait_idle(drain)
             with self._lock:
@@ -730,16 +748,28 @@ class C2Forwarder:
                         loop.call_soon_threadsafe(stop_event.set)
                     except RuntimeError:
                         pass  # the loop is already closed, so it has stopped
-        thread.join(STOP_JOIN_TIMEOUT_S)
+        thread.join(join_timeout)
         if thread.is_alive():
-            logger.error(
-                "C2 forwarder thread did not stop within %ss", STOP_JOIN_TIMEOUT_S
-            )
+            logger.error("C2 forwarder thread did not stop within %ss", join_timeout)
             return
+        self._finish_stop()
+
+    def _finish_stop(self) -> None:
+        """Log the undelivered and final counters lines once, after the thread ended.
+
+        Every call that sees the thread gone ends up here; the first one logs and
+        the others wait until it is done, so a returned ``stop()`` always means
+        that the summary exists.
+        """
         with self._lock:
             self._state = "stopped"
+            first = not self._summary_logged
+            self._summary_logged = True
             undelivered = self._shutdown_drops
-        if was_running:
+        if not first:
+            self._summary_done.wait(STOP_JOIN_TIMEOUT_S)
+            return
+        try:
             logger.log(
                 logging.ERROR if undelivered else logging.INFO,
                 "C2 forwarder stopped: undelivered=%d",
@@ -747,6 +777,8 @@ class C2Forwarder:
                 extra={"undelivered": undelivered},
             )
             self._log_counters("final")
+        finally:
+            self._summary_done.set()
 
     def _run(self) -> None:
         try:

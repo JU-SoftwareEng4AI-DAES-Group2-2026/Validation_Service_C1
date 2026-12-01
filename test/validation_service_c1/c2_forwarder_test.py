@@ -19,6 +19,7 @@ from typing import Any
 import httpx2
 import pytest
 
+from validation_service_c1 import c2_forwarder as forwarder_module
 from validation_service_c1.c2_client.models import MachineDataRequest
 from validation_service_c1.c2_contract import build_c2_requests
 from validation_service_c1.c2_forwarder import (
@@ -1465,3 +1466,84 @@ def test_invalid_url_error_gives_up_once_without_a_traceback(forwarders, caplog)
     assert record.attempts == 1
     assert not record.exc_info
     assert forwarder.counters()["retries"] == 0
+
+
+def test_stop_that_timed_out_logs_its_summary_on_a_later_call(monkeypatch, caplog):
+    """WR-04, DELV-08: a join timeout loses nothing; the next stop() logs it once."""
+    caplog.set_level(logging.DEBUG, logger="uvicorn.error")
+    gate = threading.Event()
+    entered = threading.Event()
+
+    async def handler(http_request: httpx2.Request) -> httpx2.Response:
+        entered.set()
+        # Blocks the loop thread itself, so it cannot see the stop request.
+        gate.wait(5.0)
+        return httpx2.Response(200)
+
+    forwarder, _ = build_with_transport(handler, ForwarderConfig(url=C2_URL, workers=1))
+    forwarder.start()
+    monkeypatch.setattr(forwarder_module, "STOP_JOIN_TIMEOUT_S", 0.05)
+    try:
+        assert forwarder.submit(make_request("M001", 10)) is True
+        assert entered.wait(5)
+        forwarder.stop()
+        assert stopped_records(caplog) == []
+        assert [r for r in caplog.records if "did not stop" in r.getMessage()]
+
+        gate.set()
+        assert wait_for(lambda: not forwarder_threads())
+        forwarder.stop()
+        forwarder.stop()
+    finally:
+        gate.set()
+        forwarder.stop()
+
+    (stopped,) = stopped_records(caplog)
+    assert stopped.undelivered == forwarder.counters()["dropped"]
+    assert len(counters_records(caplog, "final")) == 1
+    assert_counters_add_up(forwarder)
+
+
+def test_overlapping_stop_waits_for_the_drain_without_a_false_failure(
+    monkeypatch, caplog
+):
+    """WR-04: a second stop() during a long drain does not log "did not stop"."""
+    caplog.set_level(logging.DEBUG, logger="uvicorn.error")
+    gate = threading.Event()
+    entered = threading.Event()
+
+    async def handler(http_request: httpx2.Request) -> httpx2.Response:
+        entered.set()
+        await asyncio.to_thread(gate.wait, 5.0)
+        return httpx2.Response(200)
+
+    forwarder, _ = build_with_transport(handler, ForwarderConfig(url=C2_URL))
+    forwarder.start()
+    monkeypatch.setattr(forwarder_module, "STOP_JOIN_TIMEOUT_S", 0.1)
+    first = threading.Thread(target=lambda: forwarder.stop(drain_timeout=3))
+    second = threading.Thread(target=forwarder.stop)
+    try:
+        assert forwarder.submit(make_request("M001", 10)) is True
+        assert entered.wait(5)
+        first.start()
+        assert wait_for(lambda: forwarder._state == "stopping")
+        second.start()
+        # Longer than the join timeout: the second call is waiting for the drain.
+        second.join(0.4)
+        assert second.is_alive()
+        gate.set()
+        first.join(5)
+        second.join(5)
+        assert not first.is_alive()
+        assert not second.is_alive()
+    finally:
+        gate.set()
+        first.join(5)
+        second.join(5)
+        forwarder.stop()
+
+    assert not [r for r in caplog.records if "did not stop" in r.getMessage()]
+    (stopped,) = stopped_records(caplog)
+    assert stopped.undelivered == 0
+    assert len(counters_records(caplog, "final")) == 1
+    assert forwarder.counters()["delivered"] == 1
