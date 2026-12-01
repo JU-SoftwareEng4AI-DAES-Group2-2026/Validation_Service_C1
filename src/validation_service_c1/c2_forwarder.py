@@ -47,9 +47,12 @@ DEFAULT_STATS_INTERVAL_S = 60.0
 # Azure gives custom containers only seconds before SIGKILL, so no drain by default.
 DEFAULT_SHUTDOWN_DRAIN_S = 0.0
 
-# Only a short, repr()-quoted piece of C2's answer is logged, so line breaks in it
-# cannot forge log lines.
+# Longest piece of an error summary that is logged (see _error_summary).
 RESPONSE_DETAIL_MAX_CHARS = 200
+# C2's response body is never logged: a 422 from a FastAPI service echoes the
+# request ("input"), which holds sensor readings (T-02-14). Only these two headers
+# are described, repr()-quoted and cut, so line breaks in them cannot forge lines.
+RESPONSE_HEADER_MAX_CHARS = 60
 STOP_JOIN_TIMEOUT_S = 10.0
 
 ENV_VARS = (
@@ -801,7 +804,7 @@ class C2Forwarder:
                 status = response.status_code
                 verdict = classify(status)
                 if verdict != "delivered":
-                    detail = repr(response.text[:RESPONSE_DETAIL_MAX_CHARS])
+                    detail = _response_detail(response)
                 if verdict == "retry":
                     retry_after = retry_after_seconds(
                         response.headers.get("Retry-After")
@@ -879,7 +882,7 @@ class C2Forwarder:
             attempts: HTTP attempts made.
             status: Last HTTP status, exception class name, or None.
             reason: Why the payload gave up or was dropped.
-            detail: Already quoted text from C2's answer.
+            detail: Already quoted metadata of C2's answer (never its body).
             accepted: False for a drop at submit (the payload was never pending).
             exc_info: Attach the current traceback to the log record.
         """
@@ -938,6 +941,20 @@ class C2Forwarder:
         logger.info(
             "C2 counters %s", pairs, extra={"counters": snapshot, "stats": kind}
         )
+
+
+def _response_detail(response: httpx2.Response) -> str:
+    """Describe C2's answer without quoting its body (T-02-14).
+
+    The body can echo the request, so only the content type and the declared
+    length are reported, each quoted with ``repr`` and cut to a short length.
+    """
+    content_type = response.headers.get("content-type", "-")
+    length = response.headers.get("content-length", "-")
+    return (
+        f"content_type={content_type[:RESPONSE_HEADER_MAX_CHARS]!r} "
+        f"content_length={length[:RESPONSE_HEADER_MAX_CHARS]!r}"
+    )
 
 
 def _error_summary(exc: Exception) -> str:

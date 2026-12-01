@@ -8,8 +8,10 @@ and pass in any order.
 """
 
 import asyncio
+import json
 import logging
 import threading
+import traceback
 import zlib
 from collections.abc import Callable, Iterator
 from typing import Any
@@ -460,18 +462,79 @@ def test_non_retryable_status_is_rejected_after_one_attempt(forwarders, caplog, 
     assert record.attempts == 1
 
 
-def test_rejected_detail_is_a_truncated_repr_of_the_response_body(forwarders, caplog):
-    """DELV-04, T-02-05: C2's body cannot forge log lines or flood the log."""
+def test_rejected_detail_describes_the_response_without_quoting_its_body(
+    forwarders, caplog
+):
+    """DELV-04, T-02-05, T-02-14: only header metadata of C2's answer is logged."""
     caplog.set_level(logging.DEBUG, logger="uvicorn.error")
-    script = Script(400, body="bad\ninjected line" * 50)
+    body = "bad\ninjected line" * 50
+    script = Script(400, body=body)
     forwarder = forwarders(script)
     deliver(forwarder, make_request())
 
     (record,) = outcome_records(caplog)
     message = record.getMessage()
     assert "\n" not in message
-    assert "injected line" in message
-    assert len(message) < 600
+    assert "injected line" not in message
+    assert "bad" not in message
+    assert "content_type='text/plain; charset=utf-8'" in message
+    assert f"content_length='{len(body.encode())}'" in message
+    assert len(message) < 400
+
+
+def everything_logged(record: logging.LogRecord) -> str:
+    """Join every part of a record that could carry text: message, args, extras."""
+    parts = [record.getMessage(), str(record.args), record.exc_text or ""]
+    standard = vars(logging.makeLogRecord({}))
+    parts.extend(str(v) for k, v in vars(record).items() if k not in standard)
+    if record.exc_info:
+        parts.append("".join(traceback.format_exception(*record.exc_info)))
+    return "\n".join(parts)
+
+
+@pytest.mark.parametrize(
+    ("status", "outcome"), [(422, "rejected_by_c2"), (503, "gave_up")]
+)
+def test_c2_answer_that_echoes_the_request_never_reaches_the_log(
+    forwarders, caplog, status, outcome
+):
+    """CR-01, T-02-14: a 422/503 that echoes the readings leaves no reading in the log."""
+    caplog.set_level(logging.DEBUG, logger="uvicorn.error")
+    request = build(
+        [make_record("2014-01-14T10:00:00", temperature=71.3579, vibration=0.24681357)]
+    )[0]
+    echoed: list[str] = []
+
+    async def handler(http_request: httpx2.Request) -> httpx2.Response:
+        # Like FastAPI/Pydantic: "input" carries the request that failed.
+        echoed.append(http_request.content.decode())
+        return httpx2.Response(
+            status,
+            json={
+                "detail": [
+                    {
+                        "type": "missing",
+                        "loc": ["body", "readings"],
+                        "msg": "Field required",
+                        "input": json.loads(http_request.content),
+                    }
+                ]
+            },
+        )
+
+    config = ForwarderConfig(url=C2_URL, max_attempts=2)
+    forwarder = forwarders(handler, config=config)
+    deliver(forwarder, request)
+
+    assert "71.3579" in echoed[0]
+    assert "0.24681357" in echoed[0]
+    records = outcome_records(caplog)
+    assert [r.outcome for r in records] == [outcome]
+    assert caplog.records
+    for log_record in caplog.records:
+        text = everything_logged(log_record)
+        for secret in ("71.3579", "0.24681357", "temperature", "Field required"):
+            assert secret not in text
 
 
 def test_unexpected_exception_gives_up_and_the_worker_keeps_running(forwarders, caplog):

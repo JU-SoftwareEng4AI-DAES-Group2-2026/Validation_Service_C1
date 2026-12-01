@@ -39,6 +39,9 @@ unless `C2_URL` is set. The forwarder runs on its own thread, so it never makes
 the ingest caller wait for C2. Transient failures (connection errors,
 timeouts, 408, 429 and every 5xx) are retried with capped, jittered backoff;
 every other 4xx and every 3xx is sent once and logged as `rejected_by_c2`.
+C2's response body is never logged, because a 422 from a FastAPI service echoes
+the request and with it the sensor readings. A `rejected_by_c2` or `gave_up` line
+carries the status and only the content type and declared length of the answer.
 
 Settings come from environment variables, read once when the forwarder is
 built:
