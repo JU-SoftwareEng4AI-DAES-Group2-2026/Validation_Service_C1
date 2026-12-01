@@ -1312,3 +1312,121 @@ def test_no_payload_content_is_logged(forwarders, caplog):
         text = record.getMessage() + (record.exc_text or "")
         for word in ("readings", "schema_version", "temperature"):
             assert word not in text
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"workers": 0},
+        {"queue_size": 0},
+        {"max_attempts": 0},
+        {"connect_timeout_s": 0.0},
+        {"read_timeout_s": -1.0},
+        {"write_timeout_s": float("nan")},
+        {"pool_timeout_s": float("inf")},
+        {"max_total_s": 0.0},
+        {"backoff_base_s": 0.0},
+        {"backoff_cap_s": float("inf")},
+        {"stats_interval_s": 0.0},
+        {"shutdown_drain_s": -0.1},
+        {"shutdown_drain_s": float("nan")},
+    ],
+)
+def test_forwarder_config_refuses_values_the_forwarder_cannot_run_with(bad):
+    """WR-02: a directly built config is validated, so shard_for never divides by 0."""
+    with pytest.raises(ValueError, match=next(iter(bad))):
+        ForwarderConfig(url=C2_URL, **bad)
+
+
+def test_forwarder_config_accepts_the_smallest_valid_values():
+    """WR-02: 1 is the smallest count, a tiny time is fine, a drain of 0 is fine."""
+    config = ForwarderConfig(
+        url=C2_URL,
+        workers=1,
+        queue_size=1,
+        max_attempts=1,
+        connect_timeout_s=0.001,
+        shutdown_drain_s=0.0,
+    )
+    assert config.workers == 1
+
+
+def test_enqueue_failure_gives_the_item_one_outcome_and_frees_its_slot(
+    forwarders, caplog
+):
+    """WR-02: a failing _enqueue callback cannot leak a pending slot or lose the item."""
+    caplog.set_level(logging.DEBUG, logger="uvicorn.error")
+    request = make_request("M001", 10)
+    forwarder = forwarders(
+        Script(200), config=ForwarderConfig(url=C2_URL, queue_size=1)
+    )
+    forwarder.start()
+    # Simulates "queues missing": shard_for/queue access raises on the loop thread.
+    forwarder._queues = []
+    assert forwarder.submit(request) is True
+    assert forwarder.wait_idle(5) is True
+    forwarder.stop()
+
+    (record,) = outcome_records(caplog)
+    assert record.outcome == "gave_up"
+    assert record.reason == "internal_error"
+    assert record.attempts == 0
+    assert record.chunk_id == request.chunk_id
+    assert_counters_add_up(forwarder)
+    assert forwarder.counters()["gave_up"] == 1
+
+
+def test_failure_after_the_outcome_does_not_count_the_item_twice(forwarders, caplog):
+    """WR-02: if _terminal's tail raises, the worker's handler adds no second outcome."""
+    caplog.set_level(logging.DEBUG, logger="uvicorn.error")
+    requests = [make_request("M001", 10), make_request("M001", 11)]
+    forwarder = forwarders(Script(200), config=ForwarderConfig(url=C2_URL, workers=1))
+    real = forwarder._maybe_log_stats
+    raised: list[bool] = []
+
+    def failing_once() -> None:
+        if not raised:
+            raised.append(True)
+            raise RuntimeError("logging filter bug")
+        real()
+
+    forwarder._maybe_log_stats = failing_once
+    deliver(forwarder, *requests)
+
+    counters = forwarder.counters()
+    assert counters["delivered"] == 2
+    assert counters["gave_up"] == 0
+    assert_counters_add_up(forwarder)
+    assert [r.outcome for r in outcome_records(caplog)] == ["delivered", "delivered"]
+    failed = [r for r in caplog.records if "failed after its outcome" in r.getMessage()]
+    assert len(failed) == 1
+
+
+def test_loop_that_ends_unexpectedly_still_accounts_for_every_accepted_item(
+    forwarders, caplog
+):
+    """WR-02: a crashed loop drops each leftover once, and no submit is accepted after."""
+    caplog.set_level(logging.DEBUG, logger="uvicorn.error")
+    requests = [make_request("M001", hour) for hour in (10, 11, 12)]
+    entered = threading.Event()
+
+    async def handler(http_request: httpx2.Request) -> httpx2.Response:
+        entered.set()
+        return await never_answers(http_request)
+
+    forwarder = forwarders(handler, config=ForwarderConfig(url=C2_URL, workers=1))
+    forwarder.start()
+    assert [forwarder.submit(request) for request in requests] == [True] * 3
+    assert entered.wait(5)
+    loop = forwarder._loop
+    assert loop is not None
+    # Stopping the loop under asyncio.run makes run() raise: an unexpected end.
+    loop.call_soon_threadsafe(loop.stop)
+
+    assert forwarder.wait_idle(5) is True
+    assert wait_for(lambda: not forwarder_threads())
+    records = outcome_records(caplog)
+    assert sorted(r.chunk_id for r in records) == sorted(r.chunk_id for r in requests)
+    assert {r.outcome for r in records} == {"dropped"}
+    assert_counters_add_up(forwarder)
+    assert forwarder.submit(make_request("M001", 13)) is False

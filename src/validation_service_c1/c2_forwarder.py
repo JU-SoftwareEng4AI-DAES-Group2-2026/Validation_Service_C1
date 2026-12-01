@@ -121,14 +121,49 @@ class ForwarderConfig:
     stats_interval_s: float = DEFAULT_STATS_INTERVAL_S
     shutdown_drain_s: float = DEFAULT_SHUTDOWN_DRAIN_S
 
+    def __post_init__(self) -> None:
+        """Refuse settings the forwarder cannot run with (WR-02).
 
-@dataclass(frozen=True, slots=True)
+        ``config_from_env`` only produces valid values, so this guards the other
+        way to build a config: directly. A zero worker count, for example, would
+        otherwise fail in ``shard_for`` for every accepted payload.
+
+        Raises:
+            ValueError: If a count is below 1, or a time is not a finite number
+                above 0 (the shutdown drain may be 0).
+        """
+        for name in ("max_attempts", "queue_size", "workers"):
+            if getattr(self, name) < 1:
+                raise ValueError(f"{name} must be at least 1")
+        for name in (
+            "connect_timeout_s",
+            "read_timeout_s",
+            "write_timeout_s",
+            "pool_timeout_s",
+            "max_total_s",
+            "backoff_base_s",
+            "backoff_cap_s",
+            "stats_interval_s",
+        ):
+            value = getattr(self, name)
+            if not (math.isfinite(value) and value > 0):
+                raise ValueError(f"{name} must be a finite number above 0")
+        if not (math.isfinite(self.shutdown_drain_s) and self.shutdown_drain_s >= 0):
+            raise ValueError("shutdown_drain_s must be a finite number of 0 or more")
+
+
+@dataclass(slots=True, eq=False)
 class _Item:
-    """One queued payload; the same bytes are sent on every attempt."""
+    """One queued payload; the same bytes are sent on every attempt.
+
+    ``finished`` is set by ``_terminal`` under the forwarder's lock, so an item
+    gets exactly one outcome even when a failure follows its outcome (WR-02).
+    """
 
     machine_id: str
     chunk_id: str
     body: bytes
+    finished: bool = False
 
 
 @dataclass(slots=True)
@@ -507,6 +542,9 @@ class C2Forwarder:
         self._ready = threading.Event()
         self._state = "new"
         self._pending = 0
+        # Accepted items without an outcome yet, so that nothing is lost when the
+        # loop ends without draining (WR-02). Guarded by the lock.
+        self._unfinished: set[_Item] = set()
         # Payloads logged as dropped reason=shutdown; this is the undelivered count.
         self._shutdown_drops = 0
         self._counters = dict.fromkeys(COUNTER_KEYS, 0)
@@ -614,6 +652,7 @@ class C2Forwarder:
                     reason = "not_running"
                 else:
                     self._pending += 1
+                    self._unfinished.add(item)
         if reason is not None:
             self._terminal(item, "dropped", 0, None, reason=reason, accepted=False)
             return False
@@ -709,7 +748,22 @@ class C2Forwarder:
         except Exception:
             logger.exception("C2 forwarder loop ended unexpectedly")
         finally:
+            self._account_for_leftovers()
             self._ready.set()
+
+    def _account_for_leftovers(self) -> None:
+        """Give every accepted item without an outcome one (WR-02).
+
+        A normal stop has drained everything, so this finds nothing. If the loop
+        ended some other way, the state is closed first so no further submit is
+        accepted, and each remaining item is logged as dropped (shutdown).
+        """
+        with self._lock:
+            if self._state == "running":
+                self._state = "stopping"
+            leftovers = list(self._unfinished)
+        for item in leftovers:
+            self._terminal(item, "dropped", 0, None, reason="shutdown")
 
     async def _main(self) -> None:
         config = self._config
@@ -761,7 +815,14 @@ class C2Forwarder:
 
     def _enqueue(self, item: _Item) -> None:
         """Put an accepted item on its shard's queue (runs on the loop thread)."""
-        self._queues[shard_for(item.machine_id, self._config.workers)].put_nowait(item)
+        try:
+            self._queues[shard_for(item.machine_id, self._config.workers)].put_nowait(
+                item
+            )
+        except Exception:  # noqa: BLE001 - a callback error is only seen by asyncio
+            self._terminal(
+                item, "gave_up", 0, None, reason="internal_error", exc_info=True
+            )
 
     async def _worker(self, index: int) -> None:
         queue = self._queues[index]
@@ -933,6 +994,22 @@ class C2Forwarder:
         else:
             chunk_id, machine_id = item
         with self._idle:
+            if isinstance(item, _Item):
+                already_finished = item.finished
+                item.finished = True
+                self._unfinished.discard(item)
+            else:
+                already_finished = False
+            if already_finished:
+                # Counted once already (a failure followed the outcome): do not
+                # count it again or release its slot twice.
+                logger.error(
+                    "C2 chunk_id=%s machine_id=%s failed after its outcome",
+                    chunk_id,
+                    machine_id,
+                    exc_info=exc_info,
+                )
+                return
             self._counters[outcome] += 1
             if reason == "shutdown":
                 self._shutdown_drops += 1
