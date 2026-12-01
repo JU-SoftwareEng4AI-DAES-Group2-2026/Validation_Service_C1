@@ -20,6 +20,7 @@ import zlib
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from http import HTTPStatus
+from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx2
@@ -132,6 +133,23 @@ def shard_for(machine_id: str, workers: int) -> int:
     if machine_id[:1] == "M" and number.isascii() and number.isdigit():
         return int(number) % workers
     return zlib.crc32(machine_id.encode()) % workers
+
+
+def classify(status: int) -> Literal["delivered", "retry", "rejected"]:
+    """Skeleton, still to be written."""
+    raise NotImplementedError
+
+
+def backoff_delay(
+    retry_number: int, base_s: float, cap_s: float, rng_value: float
+) -> float:
+    """Skeleton, still to be written."""
+    raise NotImplementedError
+
+
+def retry_after_seconds(value: str | None) -> float | None:
+    """Skeleton, still to be written."""
+    raise NotImplementedError
 
 
 def config_from_env(environ: Mapping[str, str]) -> ForwarderConfig | None:
