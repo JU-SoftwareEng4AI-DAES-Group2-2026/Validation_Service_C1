@@ -80,6 +80,7 @@ def test_unset_or_blank_c2_url_disables_forwarding_with_one_log_line(caplog, env
         "http://c2.test?token=abc",
         "http://c2.test#frag",
         "http://c2.test:abc",
+        "http://c2\x00.test",
     ],
 )
 def test_invalid_c2_url_disables_forwarding_with_one_error_and_no_echo(caplog, value):

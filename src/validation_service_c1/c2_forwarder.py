@@ -354,6 +354,12 @@ def _validate_base_url(raw: str) -> tuple[str | None, str | None]:
         parts.port  # noqa: B018 - reading it raises ValueError for a bad port
     except ValueError:
         return None, "port is invalid"
+    try:
+        # The HTTP client's own parser, so a value it would refuse on every
+        # payload (a control character, for example) is refused here, once.
+        httpx2.URL(base + C2_DATA_PATH)
+    except httpx2.InvalidURL:
+        return None, "URL is not accepted by the HTTP client"
     return base, None
 
 
@@ -903,7 +909,20 @@ class C2Forwarder:
                             response.headers.get("Retry-After")
                         )
                     await _discard_body(response)
-            except (TimeoutError, httpx2.TransportError) as exc:
+            except httpx2.InvalidURL:
+                # Permanent: every attempt would fail the same way, so give up at
+                # once with a short line instead of a traceback per payload.
+                self._terminal(
+                    item,
+                    "gave_up",
+                    progress.attempts,
+                    "InvalidURL",
+                    reason="invalid_url",
+                )
+                return
+            except (TimeoutError, httpx2.RequestError) as exc:
+                # RequestError, not only TransportError: a DecodingError from a
+                # flaky proxy is transient too (WR-03).
                 # A failure after C2's status line arrived does not undo that
                 # answer; only a failure before it makes the attempt a retry.
                 if status is None:

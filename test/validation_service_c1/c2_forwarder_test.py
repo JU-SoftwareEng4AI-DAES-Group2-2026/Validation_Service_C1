@@ -350,7 +350,17 @@ def test_transient_503s_are_retried_with_the_exact_schedule(forwarders, caplog):
 
 @pytest.mark.parametrize(
     "failure",
-    [httpx2.ConnectError, httpx2.ReadTimeout, 408, 429, 500, 502, 503, 504],
+    [
+        httpx2.ConnectError,
+        httpx2.ReadTimeout,
+        httpx2.DecodingError,
+        408,
+        429,
+        500,
+        502,
+        503,
+        504,
+    ],
 )
 def test_retryable_failures_are_retried_until_delivered(forwarders, caplog, failure):
     """DELV-03: each retryable failure is retried with identical body and chunk id."""
@@ -1430,3 +1440,28 @@ def test_loop_that_ends_unexpectedly_still_accounts_for_every_accepted_item(
     assert {r.outcome for r in records} == {"dropped"}
     assert_counters_add_up(forwarder)
     assert forwarder.submit(make_request("M001", 13)) is False
+
+
+def test_invalid_url_error_gives_up_once_without_a_traceback(forwarders, caplog):
+    """WR-03: a permanent URL fault is not retried and does not log a traceback."""
+    caplog.set_level(logging.DEBUG, logger="uvicorn.error")
+    calls: list[str] = []
+    fake = FakeTime()
+
+    async def handler(http_request: httpx2.Request) -> httpx2.Response:
+        calls.append(http_request.headers["x-chunk-id"])
+        raise httpx2.InvalidURL("bad url")
+
+    forwarder = forwarders(handler, fake=fake)
+    deliver(forwarder, make_request())
+
+    assert len(calls) == 1
+    assert fake.delays == []
+    (record,) = outcome_records(caplog)
+    assert record.levelno == logging.ERROR
+    assert record.outcome == "gave_up"
+    assert record.reason == "invalid_url"
+    assert record.status == "InvalidURL"
+    assert record.attempts == 1
+    assert not record.exc_info
+    assert forwarder.counters()["retries"] == 0
