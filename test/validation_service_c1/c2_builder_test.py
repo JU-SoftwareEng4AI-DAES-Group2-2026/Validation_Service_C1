@@ -487,6 +487,28 @@ def test_frame_without_an_imputed_flag_column_is_rejected(sensor):
         build_c2_requests(imputed)
 
 
+@pytest.mark.parametrize("sensor", SENSOR_DATA)
+def test_frame_with_a_null_imputed_flag_is_rejected(sensor):
+    """D-05: a null flag is falsy and would send an imputed value as observed."""
+    imputed = frame([direct_row("2014-01-14T10:00:00")]).with_columns(
+        pl.lit(None, dtype=pl.Boolean).alias(f"{sensor}_imputed")
+    )
+
+    with pytest.raises(ValueError, match=rf"nulls.*{sensor}_imputed"):
+        build_c2_requests(imputed)
+
+
+@pytest.mark.parametrize("sensor", SENSOR_DATA)
+def test_frame_with_a_non_boolean_imputed_flag_is_rejected(sensor):
+    """D-05: the String "false" is truthy and would flag an observed value."""
+    imputed = frame([direct_row("2014-01-14T10:00:00")]).with_columns(
+        pl.lit("false").alias(f"{sensor}_imputed")
+    )
+
+    with pytest.raises(ValueError, match=rf"Boolean.*{sensor}_imputed"):
+        build_c2_requests(imputed)
+
+
 def test_every_request_carries_the_constants_and_its_own_no_drift_placeholder():
     """D-03, D-04: constants on every request; no DataDrift object is shared."""
     requests = build(

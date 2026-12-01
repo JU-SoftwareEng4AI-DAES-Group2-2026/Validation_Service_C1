@@ -118,22 +118,28 @@ def build_c2_requests(imputed: pl.DataFrame) -> list[MachineDataRequest]:
 
     Raises:
         ValueError: If a required column, including any ``<sensor>_imputed``
-            flag column, is missing.
+            flag column, is missing, or if a flag column is not Boolean or
+            contains nulls.
         pydantic.ValidationError: If a built request breaks a contract rule,
             for example an infinite sensor value.
     """
     # The *_imputed columns are required: without them an imputed value would be
     # sent as an observed one and its quality flag silently lost.
-    required = {
-        MACHINE,
-        "timestamp",
-        "operating_mode",
-        *SENSOR_DATA,
-        *(f"{sensor}_imputed" for sensor in SENSOR_DATA),
-    }
+    flag_columns = [f"{sensor}_imputed" for sensor in SENSOR_DATA]
+    required = {MACHINE, "timestamp", "operating_mode", *SENSOR_DATA, *flag_columns}
     missing_columns = required - set(imputed.columns)
     if missing_columns:
         raise ValueError(f"imputed frame lacks columns: {sorted(missing_columns)}")
+    # Present is not enough. A null flag is falsy, so an imputed value would go
+    # out as observed; a String such as "false" is truthy, so an observed value
+    # would get a spurious imputed flag.
+    not_boolean = [c for c in flag_columns if imputed.schema[c] != pl.Boolean]
+    if not_boolean:
+        raise ValueError(f"imputed flag columns must be Boolean: {not_boolean}")
+    null_counts = imputed.select(flag_columns).null_count().row(0, named=True)
+    with_nulls = [column for column, count in null_counts.items() if count]
+    if with_nulls:
+        raise ValueError(f"imputed flag columns must not contain nulls: {with_nulls}")
     if imputed.height == 0:
         return []
     requests = []
