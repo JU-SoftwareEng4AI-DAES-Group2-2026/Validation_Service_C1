@@ -156,8 +156,16 @@ X-Chunk-Id: M001-2014-01-14T10:00:00Z
 
 ```json
 {
+  "schema_version": "1.0",
+  "chunk_id": "M001-2014-01-14T10:00:00Z",
   "machine_id": "M001",
-  "sensor_readings": [
+  "model_version": "c1-unusual-condition",
+  "data_drift": {
+    "detected": false,
+    "sensors": [],
+    "since": null
+  },
+  "readings": [
     {
       "timestamp": "2014-01-14T10:00:00Z",
       "operating_mode": "NORMAL",
@@ -166,11 +174,15 @@ X-Chunk-Id: M001-2014-01-14T10:00:00Z
       "pressure": 98.5,
       "rpm": 1500.0,
       "power": 230.0,
-      "flags": {
-        "temperature": [
-          "missing_value"
-        ]
-      }
+      "unusual_operating_condition": null,
+      "quality_flags": [
+        {
+          "sensor": "temperature",
+          "issue": "missing_value",
+          "action": "left_missing",
+          "original_value": null
+        }
+      ]
     },
     {
       "timestamp": "2014-01-14T11:00:00Z",
@@ -180,11 +192,15 @@ X-Chunk-Id: M001-2014-01-14T10:00:00Z
       "pressure": 98.7,
       "rpm": 1501.0,
       "power": 231.5,
-      "flags": {
-        "temperature": [
-          "missing_value"
-        ]
-      }
+      "unusual_operating_condition": null,
+      "quality_flags": [
+        {
+          "sensor": "temperature",
+          "issue": "missing_value",
+          "action": "left_missing",
+          "original_value": null
+        }
+      ]
     },
     {
       "timestamp": "2014-01-14T12:00:00Z",
@@ -194,14 +210,21 @@ X-Chunk-Id: M001-2014-01-14T10:00:00Z
       "pressure": 98.9,
       "rpm": 1500.5,
       "power": 232.0,
-      "flags": {
-        "temperature": [
-          "missing_value"
-        ],
-        "rpm": [
-          "missing_value"
-        ]
-      }
+      "unusual_operating_condition": null,
+      "quality_flags": [
+        {
+          "sensor": "temperature",
+          "issue": "missing_value",
+          "action": "left_missing",
+          "original_value": null
+        },
+        {
+          "sensor": "rpm",
+          "issue": "missing_value",
+          "action": "imputed",
+          "original_value": null
+        }
+      ]
     }
   ]
 }
@@ -217,8 +240,16 @@ X-Chunk-Id: M002-2014-01-14T10:00:00Z
 
 ```json
 {
+  "schema_version": "1.0",
+  "chunk_id": "M002-2014-01-14T10:00:00Z",
   "machine_id": "M002",
-  "sensor_readings": [
+  "model_version": "c1-unusual-condition",
+  "data_drift": {
+    "detected": false,
+    "sensors": [],
+    "since": null
+  },
+  "readings": [
     {
       "timestamp": "2014-01-14T10:00:00Z",
       "operating_mode": "OVERLOAD",
@@ -227,7 +258,8 @@ X-Chunk-Id: M002-2014-01-14T10:00:00Z
       "pressure": 101.2,
       "rpm": 1890.0,
       "power": 310.5,
-      "flags": {}
+      "unusual_operating_condition": false,
+      "quality_flags": []
     }
   ]
 }

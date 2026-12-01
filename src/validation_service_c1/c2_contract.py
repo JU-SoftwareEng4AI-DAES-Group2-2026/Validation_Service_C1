@@ -21,6 +21,7 @@ from pydantic import (
 )
 from pydantic.config import JsonDict
 
+from .c2_client.models import DataDrift, MachineDataRequest, QualityFlag, Reading
 from .detect_and_impute import MACHINE, SENSOR_DATA, SensorName
 from .schema import MACHINE_ID_PATTERN, OperatingMode
 
@@ -28,6 +29,14 @@ from .schema import MACHINE_ID_PATTERN, OperatingMode
 # and drift detection (M3/M4) do not exist yet, so those two stay unreachable.
 FlagName = Literal["missing_value", "value_spike", "sensor_drift"]
 MISSING_VALUE: FlagName = "missing_value"
+
+# The v2 constants C2 expects. MODEL_VERSION stays as in C2's example until a real
+# model exists (D-04).
+SCHEMA_VERSION: Literal["1.0"] = "1.0"
+MODEL_VERSION = "c1-unusual-condition"
+# No anomaly detector exists yet, so a reading without quality flags is reported as
+# not unusual (False) and a flagged one as unknown (null) (D-03).
+PLACEHOLDER_UNUSUAL_OPERATING_CONDITION = False
 
 # ISO-8601 UTC with a Z suffix; microseconds only when non-zero.
 UTC_TIMESTAMP_PATTERN = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$"
@@ -159,21 +168,49 @@ def format_utc(ts: datetime) -> str:
     return ts.isoformat() + "Z"
 
 
-def _reading(row: dict) -> SensorReading:
-    """Map one imputed row to a reading, column by column (never pass through)."""
-    values: dict[str, float | None] = {}
-    flags: dict[SensorName, list[FlagName]] = {}
+def _quality_flags(row: dict) -> list[QualityFlag]:
+    """List the quality flags of one imputed row, in sensor order (D-07).
+
+    Flags come only from the ``<sensor>_imputed`` column, None and NaN, never from
+    comparing values: an imputed value can equal an observed one.
+    """
+    flags = []
+    # get_args(SensorName) rather than SENSOR_DATA: its list[str] type does not
+    # satisfy the generated Literal field of QualityFlag.sensor for ty.
     for sensor in get_args(SensorName):
         value = row[sensor]
-        # NaN is treated as missing and sent as null; inf is left for the model
-        # to reject so a builder bug fails loudly.
+        # NaN is treated as missing (Pitfall 7); inf is passed through so the
+        # model rejects it loudly.
+        if value is None or (isinstance(value, float) and math.isnan(value)):
+            action = "left_missing"  # no value to send: nothing could fill it (D-06)
+        elif row[f"{sensor}_imputed"]:
+            action = "imputed"  # the value is C1's median, not a measurement (D-05)
+        else:
+            continue
+        flags.append(
+            QualityFlag(
+                sensor=sensor,
+                issue="missing_value",
+                action=action,
+                original_value=None,
+            )
+        )
+    return flags
+
+
+def _reading(row: dict) -> Reading:
+    """Map one imputed row to a reading, column by column (never pass through).
+
+    Passing the row through would let label columns reach C2 (M6); extra="forbid"
+    on the model backs this up.
+    """
+    values: dict[str, float | None] = {}
+    for sensor in get_args(SensorName):
+        value = row[sensor]
         is_nan = isinstance(value, float) and math.isnan(value)
-        if is_nan:
-            value = None
-        if row[f"{sensor}_imputed"] or value is None:
-            flags[sensor] = [MISSING_VALUE]
-        values[sensor] = value
-    return SensorReading(
+        values[sensor] = None if is_nan else value
+    flags = _quality_flags(row)
+    return Reading(
         timestamp=format_utc(row["timestamp"]),
         operating_mode=row["operating_mode"],
         temperature=values["temperature"],
@@ -181,27 +218,35 @@ def _reading(row: dict) -> SensorReading:
         pressure=values["pressure"],
         rpm=values["rpm"],
         power=values["power"],
-        flags=flags,
+        unusual_operating_condition=(
+            None if flags else PLACEHOLDER_UNUSUAL_OPERATING_CONDITION
+        ),
+        quality_flags=flags,
     )
 
 
-def build_c2_requests(imputed: pl.DataFrame) -> list[C2Payload]:
-    """Build one C2 request per machine from the imputed chunk frame.
+def build_c2_requests(imputed: pl.DataFrame) -> list[MachineDataRequest]:
+    """Build one C2 v2 request per machine from the imputed chunk frame.
 
     Args:
         imputed: Output of ``detect_and_impute`` (sensor columns plus
             ``<sensor>_imputed`` flags, all required). It is not modified.
 
+    Returns:
+        One validated request per machine ordered by machine_id, each with its
+        readings sorted by UTC instant and a ``chunk_id`` of
+        ``{machine_id}-{earliest reading timestamp}``; an empty frame gives an
+        empty list. A chunk spanning several days is still one request per
+        machine (D-10).
+
     Raises:
         ValueError: If a required column, including any ``<sensor>_imputed``
             flag column, is missing.
-
-    Returns:
-        One payload per machine ordered by machine_id, each with readings sorted
-        by UTC timestamp; an empty frame gives an empty list.
+        pydantic.ValidationError: If a built request breaks a contract rule,
+            for example an infinite sensor value.
     """
     # The *_imputed columns are required: without them an imputed value would be
-    # sent as an observed one and the missing_value flag silently lost.
+    # sent as an observed one and its quality flag silently lost.
     required = {
         MACHINE,
         "timestamp",
@@ -214,19 +259,23 @@ def build_c2_requests(imputed: pl.DataFrame) -> list[C2Payload]:
         raise ValueError(f"imputed frame lacks columns: {sorted(missing_columns)}")
     if imputed.height == 0:
         return []
-    payloads = []
+    requests = []
     ordered = imputed.sort(MACHINE, "timestamp", maintain_order=True)
     for part in ordered.partition_by(MACHINE, maintain_order=True):
-        rows = part.to_dicts()
-        readings = [_reading(row) for row in rows]
-        machine_id = rows[0][MACHINE]
-        payloads.append(
-            C2Payload(
+        readings = [_reading(row) for row in part.to_dicts()]
+        machine_id = part[MACHINE][0]
+        requests.append(
+            MachineDataRequest(
+                schema_version=SCHEMA_VERSION,
                 chunk_id=f"{machine_id}-{readings[0].timestamp}",
-                request=C2Request(machine_id=machine_id, sensor_readings=readings),
+                machine_id=machine_id,
+                model_version=MODEL_VERSION,
+                # A new object per request: its sensors list must not be shared.
+                data_drift=DataDrift(detected=False, sensors=[], since=None),
+                readings=readings,
             )
         )
-    return payloads
+    return requests
 
 
 def render_schema() -> str:

@@ -11,7 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from validation_service_c1.c2_contract import C2Request, render_schema
+from validation_service_c1.c2_client.models import MachineDataRequest
+from validation_service_c1.c2_contract import render_schema
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "tools" / "export_c2_schema.py"
@@ -153,42 +154,48 @@ def test_any_difference_in_example_block_is_stale(tmp_path):
 
 
 def test_example_json_blocks_validate_against_the_model():
-    """Every fenced json example passes C2Request and none is missing."""
+    """Every fenced json example passes MachineDataRequest and none is missing."""
     blocks = re.findall(r"```json\n(.*?)\n```", examples_region(), flags=re.DOTALL)
-    assert len(blocks) == len(c2_examples.example_payloads())
+    assert len(blocks) == len(c2_examples.example_requests())
     for block in blocks:
-        C2Request.model_validate(json.loads(block))
+        MachineDataRequest.model_validate(json.loads(block))
 
 
 def test_every_example_shows_its_chunk_id_header():
-    """Each payload's X-Chunk-Id line appears in the example region."""
+    """Each request's X-Chunk-Id line appears in the example region."""
     region = examples_region()
-    for payload in c2_examples.example_payloads():
-        assert f"X-Chunk-Id: {payload.chunk_id}\n" in region
+    for request in c2_examples.example_requests():
+        assert f"X-Chunk-Id: {request.chunk_id}\n" in region
 
 
 def test_examples_cover_the_contract_cases():
-    """The fixture shows imputed, null, clean, fractional and OVERLOAD readings."""
-    payloads = {p.request.machine_id: p for p in c2_examples.example_payloads()}
-    assert list(payloads) == ["M001", "M002"]
-    readings = [r for p in payloads.values() for r in p.request.sensor_readings]
+    """The fixture shows imputed, left-missing, clean, flagged and OVERLOAD cases."""
+    requests = {r.machine_id: r for r in c2_examples.example_requests()}
+    assert list(requests) == ["M001", "M002"]
+    readings = [r for request in requests.values() for r in request.readings]
     assert any(
-        r.rpm is not None and "missing_value" in r.flags.get("rpm", [])
+        r.rpm is not None and any(f.action == "imputed" for f in r.quality_flags)
+        for r in readings
+    )
+    assert all(
+        r.temperature is None
+        and any(
+            f.sensor == "temperature" and f.action == "left_missing"
+            for f in r.quality_flags
+        )
+        for r in requests["M001"].readings
+    )
+    assert any(
+        r.quality_flags == [] and r.unusual_operating_condition is False
         for r in readings
     )
     assert any(
-        r.temperature is None and "missing_value" in r.flags["temperature"]
-        for r in readings
+        r.quality_flags and r.unusual_operating_condition is None for r in readings
     )
-    assert any(r.flags == {} for r in readings)
     assert any(r.rpm is not None and r.rpm % 1 != 0 for r in readings)
     assert any(r.operating_mode == "OVERLOAD" for r in readings)
-    # Machine-level null: M001 has no temperature in any reading, and M002's
-    # temperature does not fill it.
-    assert all(r.temperature is None for r in payloads["M001"].request.sensor_readings)
-    assert all(
-        r.temperature is not None for r in payloads["M002"].request.sensor_readings
-    )
+    # Machine-level null: M002's temperature does not fill M001's.
+    assert all(r.temperature is not None for r in requests["M002"].readings)
 
 
 def test_doc_has_the_ten_headings_in_order():
