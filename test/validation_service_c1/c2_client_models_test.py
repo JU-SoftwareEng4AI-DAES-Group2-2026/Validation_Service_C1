@@ -333,6 +333,83 @@ def test_built_models_cannot_be_changed():
         model.chunk_id = "M001-2014-01-14T11:00:00Z"  # ty: ignore[invalid-assignment]
 
 
+# Shallow freezing and the safe wire path (WR-01)
+
+
+def flagged_request() -> MachineDataRequest:
+    """Build a request with a flagged reading and a detected drift."""
+    return MachineDataRequest.model_validate(
+        request(
+            data_drift=drift(
+                detected=True,
+                sensors=["rpm", "temperature"],
+                since="2013-07-15T00:00:00Z",
+            ),
+            readings=[
+                reading(),
+                reading(
+                    timestamp="2014-01-14T11:00:00.5Z",
+                    unusual_operating_condition=None,
+                    quality_flags=[flag()],
+                ),
+            ],
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "model", [request(), flagged_request().model_dump()], ids=["clean", "flagged"]
+)
+def test_wire_json_of_a_valid_request_equals_model_dump_json(model):
+    """For an unchanged request the safe path adds no byte of difference."""
+    built = MachineDataRequest.model_validate(model)
+
+    assert built.to_wire_json() == built.model_dump_json()
+
+
+def test_lists_inside_a_frozen_request_can_still_be_changed():
+    """Documents the shallow freeze: assignment is blocked, list changes are not."""
+    built = MachineDataRequest.model_validate(request())
+
+    built.readings.insert(
+        0, Reading.model_validate(reading(timestamp="2014-01-14T09:00:00Z"))
+    )
+
+    assert len(built.readings) == 2
+    assert built.model_dump_json()  # the unsafe path serialises it anyway
+
+
+def test_wire_json_rejects_a_reading_inserted_after_build():
+    """A new first reading makes chunk_id stale; the safe path catches it."""
+    built = MachineDataRequest.model_validate(request())
+    earlier = Reading.model_validate(reading(timestamp="2014-01-14T09:00:00Z"))
+
+    built.readings.insert(0, earlier)
+
+    with pytest.raises(ValidationError, match="chunk_id"):
+        built.to_wire_json()
+
+
+def test_wire_json_rejects_a_flag_appended_after_build():
+    """A flag on a reading that claims a verdict breaks the reading rules."""
+    built = MachineDataRequest.model_validate(request())
+
+    built.readings[0].quality_flags.append(QualityFlag.model_validate(flag()))
+
+    with pytest.raises(ValidationError, match="unusual_operating_condition"):
+        built.to_wire_json()
+
+
+def test_wire_json_rejects_a_drift_sensor_appended_after_build():
+    """detected false with a sensor listed breaks the data_drift rules."""
+    built = MachineDataRequest.model_validate(request())
+
+    built.data_drift.sensors.append("rpm")
+
+    with pytest.raises(ValidationError, match="data_drift"):
+        built.to_wire_json()
+
+
 # Responses stay lenient
 
 

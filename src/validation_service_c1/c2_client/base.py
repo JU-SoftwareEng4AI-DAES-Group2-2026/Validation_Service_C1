@@ -51,7 +51,10 @@ class StrictModel(BaseModel):
 
     # strict stops lax coercion such as "1500" -> 1500.0; allow_inf_nan stops
     # NaN being serialised as null (which C2 would read as a missing value);
-    # frozen stops chunk_id going stale while a request waits in a queue. The
+    # frozen blocks attribute assignment only (chunk_id cannot be reassigned).
+    # It is shallow: the readings, quality_flags and data_drift.sensors lists
+    # can still be changed in place, and nothing re-runs the validators. That
+    # is why RequestBase.to_wire_json re-validates before a body is sent. The
     # generated subclass adds extra="forbid"; Pydantic merges the two configs.
     model_config = ConfigDict(strict=True, allow_inf_nan=False, frozen=True)
 
@@ -159,7 +162,32 @@ class DataDriftBase(StrictModel):
 
 
 class RequestBase(StrictModel):
-    """Base of MachineDataRequest: readings are ordered and chunk_id matches."""
+    """Base of MachineDataRequest: readings are ordered and chunk_id matches.
+
+    The request is only frozen shallowly (see ``StrictModel``): a list inside
+    it can be changed after the request was built, which can make it break the
+    rules below while ``model_dump_json`` still serialises it without a check.
+    Anything that sends a request (the Phase 2 queue and its retries) must get
+    the body from ``to_wire_json``, never from ``model_dump_json``.
+    """
+
+    def to_wire_json(self) -> str:
+        """Serialise the request after validating its current content again.
+
+        Round-trips the request through ``model_validate``, so in-place changes
+        made after construction (a reading inserted, a flag added, a drift
+        sensor appended) are rejected here instead of reaching C2. For a valid
+        request the result equals ``model_dump_json()`` character for
+        character.
+
+        Returns:
+            The JSON body C2 expects.
+
+        Raises:
+            pydantic.ValidationError: If the request no longer satisfies the
+                contract rules.
+        """
+        return type(self).model_validate(self.model_dump()).model_dump_json()
 
     @model_validator(mode="after")
     def _readings_and_chunk_id_agree(self) -> Self:
