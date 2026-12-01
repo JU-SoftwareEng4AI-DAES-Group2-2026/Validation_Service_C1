@@ -230,8 +230,9 @@ def test_knob_lower_bounds_are_exact(caplog):
             assert getattr(parse({name: "1"}), field) == 1, name
         elif rule == "positive":
             environ = {name: "0.001"}
-            if name == "C2_BACKOFF_BASE_S":
-                environ["C2_BACKOFF_CAP_S"] = "0.001"
+            if name == "C2_BACKOFF_CAP_S":
+                # A cap below the (default 1 s) base would be raised to it.
+                environ["C2_BACKOFF_BASE_S"] = "0.001"
             assert getattr(parse(environ), field) == 0.001, name
         else:
             assert getattr(parse({name: "0"}), field) == 0.0, name

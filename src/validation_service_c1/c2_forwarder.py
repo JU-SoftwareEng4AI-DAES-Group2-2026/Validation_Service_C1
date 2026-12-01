@@ -12,6 +12,7 @@ is called, never at import.
 
 import asyncio
 import logging
+import math
 import os
 import random
 import threading
@@ -220,21 +221,171 @@ def retry_after_seconds(value: str | None) -> float | None:
     return None
 
 
+# Longest piece of an operator's bad value that is quoted back in a warning.
+CONFIG_VALUE_MAX_CHARS = 40
+
+
+def _warn_invalid(name: str, raw: str, rule: str, default: float) -> None:
+    """Log one WARNING that names the variable, the bad value and the default used."""
+    logger.warning(
+        "C2 config: %s=%r is invalid (%s); using default %s",
+        name,
+        raw[:CONFIG_VALUE_MAX_CHARS],
+        rule,
+        default,
+        extra={"env_var": name},
+    )
+
+
+def _read_int(environ: Mapping[str, str], name: str, default: int, minimum: int) -> int:
+    """Read an integer knob; a bad value falls back to the default with a WARNING.
+
+    Fractional and exponent forms such as ``2.5`` or ``1e3`` are rejected, not
+    truncated. A missing, empty or blank value silently gives the default.
+    """
+    raw = environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        value = None
+    if value is None or value < minimum:
+        _warn_invalid(name, raw, f"expected an integer >= {minimum}", default)
+        return default
+    return value
+
+
+def _read_float(
+    environ: Mapping[str, str],
+    name: str,
+    default: float,
+    minimum: float,
+    minimum_allowed: bool,
+) -> float:
+    """Read a float knob; a bad value falls back to the default with a WARNING.
+
+    ``nan``, ``inf`` and ``-inf`` parse as floats, so they are rejected through
+    ``math.isfinite``. A missing, empty or blank value silently gives the default.
+    """
+    raw = environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = float(raw.strip())
+    except ValueError:
+        value = None
+    in_range = value is not None and math.isfinite(value)
+    if in_range and value is not None:
+        in_range = value >= minimum if minimum_allowed else value > minimum
+    if value is None or not in_range:
+        relation = ">=" if minimum_allowed else ">"
+        _warn_invalid(
+            name, raw, f"expected a finite number {relation} {minimum:g}", default
+        )
+        return default
+    return value
+
+
+def _validate_base_url(raw: str) -> tuple[str | None, str | None]:
+    """Check a C2_URL value once, at config time.
+
+    A malformed URL would otherwise fail on every payload as an
+    ``UnsupportedProtocol`` transport error and be retried each time.
+
+    Args:
+        raw: The raw ``C2_URL`` value.
+
+    Returns:
+        ``(base, None)`` with whitespace and trailing slashes removed, or
+        ``(None, problem)`` where the problem never repeats the value.
+    """
+    base = raw.strip().rstrip("/")
+    try:
+        parts = urlsplit(base)
+        if parts.scheme.lower() not in ("http", "https"):
+            return None, "scheme must be http or https"
+        if not parts.hostname:
+            return None, "host is missing"
+        if "?" in base or "#" in base:
+            return None, "query or fragment is not allowed"
+        parts.port  # noqa: B018 - reading it raises ValueError for a bad port
+    except ValueError:
+        return None, "port is invalid"
+    return base, None
+
+
 def config_from_env(environ: Mapping[str, str]) -> ForwarderConfig | None:
     """Read the forwarder settings from a mapping of environment variables.
+
+    Only the given mapping is read, so two calls with different mappings give
+    independent results. A bad numeric value never stops the service: it falls
+    back to its default with one WARNING. A ``C2_URL`` that already ends in
+    ``/api/v1/data`` is not special-cased, so the path is appended again.
 
     Args:
         environ: The variables to read, normally ``os.environ``.
 
     Returns:
-        The settings, or None when ``C2_URL`` is unset or blank (forwarding is
-        disabled, one INFO line is logged).
+        The settings, or None when forwarding is disabled: ``C2_URL`` unset or
+        blank (one INFO line) or not a valid http(s) base URL (one ERROR line
+        that does not repeat the value).
     """
-    base = environ.get("C2_URL", "").strip().rstrip("/")
-    if not base:
+    raw_url = environ.get("C2_URL")
+    if raw_url is None or not raw_url.strip():
         logger.info("C2 forwarding disabled: C2_URL is not set")
         return None
-    return ForwarderConfig(url=base + C2_DATA_PATH)
+    base, problem = _validate_base_url(raw_url)
+    if base is None:
+        logger.error(
+            "C2 forwarding disabled: C2_URL is not a valid http(s) base URL (%s)",
+            problem,
+        )
+        return None
+    backoff_base_s = _read_float(
+        environ, "C2_BACKOFF_BASE_S", DEFAULT_BACKOFF_BASE_S, 0.0, False
+    )
+    backoff_cap_s = _read_float(
+        environ, "C2_BACKOFF_CAP_S", DEFAULT_BACKOFF_CAP_S, 0.0, False
+    )
+    if backoff_cap_s < backoff_base_s:
+        logger.warning(
+            "C2 config: C2_BACKOFF_CAP_S=%s is below C2_BACKOFF_BASE_S=%s; "
+            "using the base",
+            backoff_cap_s,
+            backoff_base_s,
+            extra={"env_var": "C2_BACKOFF_CAP_S"},
+        )
+        backoff_cap_s = backoff_base_s
+    return ForwarderConfig(
+        url=base + C2_DATA_PATH,
+        connect_timeout_s=_read_float(
+            environ, "C2_CONNECT_TIMEOUT_S", DEFAULT_CONNECT_TIMEOUT_S, 0.0, False
+        ),
+        read_timeout_s=_read_float(
+            environ, "C2_READ_TIMEOUT_S", DEFAULT_READ_TIMEOUT_S, 0.0, False
+        ),
+        write_timeout_s=_read_float(
+            environ, "C2_WRITE_TIMEOUT_S", DEFAULT_WRITE_TIMEOUT_S, 0.0, False
+        ),
+        pool_timeout_s=_read_float(
+            environ, "C2_POOL_TIMEOUT_S", DEFAULT_POOL_TIMEOUT_S, 0.0, False
+        ),
+        max_attempts=_read_int(environ, "C2_MAX_ATTEMPTS", DEFAULT_MAX_ATTEMPTS, 1),
+        max_total_s=_read_float(
+            environ, "C2_MAX_TOTAL_S", DEFAULT_MAX_TOTAL_S, 0.0, False
+        ),
+        backoff_base_s=backoff_base_s,
+        backoff_cap_s=backoff_cap_s,
+        queue_size=_read_int(environ, "C2_QUEUE_SIZE", DEFAULT_QUEUE_SIZE, 1),
+        workers=_read_int(environ, "C2_WORKERS", DEFAULT_WORKERS, 1),
+        stats_interval_s=_read_float(
+            environ, "C2_STATS_INTERVAL_S", DEFAULT_STATS_INTERVAL_S, 0.0, False
+        ),
+        shutdown_drain_s=_read_float(
+            environ, "C2_SHUTDOWN_DRAIN_S", DEFAULT_SHUTDOWN_DRAIN_S, 0.0, True
+        ),
+    )
 
 
 def build_forwarder_from_env(

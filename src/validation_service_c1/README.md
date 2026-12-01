@@ -30,3 +30,36 @@ The sender only prints the status code, so it doesn't show whether imputation wo
 Open http://localhost:3333/docs, click POST /v1/chunks, "Try it out", and send the two-record example from before, with "temperature": null on the second record.
 The response should show "status": "success", "imputed_per_sensor": {"temperature": 1, ...}, and "temperature_imputed": true in the second record.
 Change "operating_mode" to "banana" and confirm you get the 422 with "status": "rejected" and the record_index/field details.
+
+## c2_forwarder.py
+
+Delivers the per-machine requests C1 builds to C2: each one is sent as a JSON
+`POST` to `{C2_URL}/api/v1/data` with an `X-Chunk-Id` header. Forwarding is off
+unless `C2_URL` is set. The forwarder runs on its own thread, so it never makes
+the ingest caller wait for C2. Transient failures (connection errors,
+timeouts, 408, 429 and every 5xx) are retried with capped, jittered backoff;
+every other 4xx and every 3xx is sent once and logged as `rejected_by_c2`.
+
+Settings come from environment variables, read once when the forwarder is
+built:
+
+| Variable | Default | Rule |
+|----------|---------|------|
+| `C2_URL` | unset (forwarding disabled) | Base URL of C2, `http` or `https`, no query or fragment. Requests go to `{C2_URL}/api/v1/data`. Unset or empty disables forwarding with one log line. |
+| `C2_CONNECT_TIMEOUT_S` | `3.0` | Number > 0, seconds. |
+| `C2_READ_TIMEOUT_S` | `10.0` | Number > 0, seconds. |
+| `C2_WRITE_TIMEOUT_S` | `5.0` | Number > 0, seconds. |
+| `C2_POOL_TIMEOUT_S` | `5.0` | Number > 0, seconds. |
+| `C2_MAX_ATTEMPTS` | `10` | Whole number >= 1. HTTP attempts per payload; 1 means no retry. |
+| `C2_MAX_TOTAL_S` | `120.0` | Number > 0, seconds, counted from the payload's first attempt. |
+| `C2_BACKOFF_BASE_S` | `1.0` | Number > 0, seconds. First backoff ceiling; it doubles each retry. |
+| `C2_BACKOFF_CAP_S` | `30.0` | Number > 0, seconds. Largest backoff; a value below the base is raised to the base. |
+| `C2_QUEUE_SIZE` | `1000` | Whole number >= 1. Payloads accepted and not yet finished. |
+| `C2_WORKERS` | `4` | Whole number >= 1. One machine always uses the same worker, so its payloads stay in order. |
+| `C2_STATS_INTERVAL_S` | `60.0` | Number > 0, seconds between counter log lines. |
+| `C2_SHUTDOWN_DRAIN_S` | `0.0` | Number >= 0, seconds `stop()` waits for pending payloads (0 = do not wait). |
+
+An invalid number (not a number, `nan`, `inf`, out of range, or a fraction where a
+whole number is needed) falls back to its default with one WARNING and never
+stops the service. An invalid `C2_URL` disables forwarding with one ERROR line
+that does not repeat the value.
