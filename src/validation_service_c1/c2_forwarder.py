@@ -135,21 +135,73 @@ def shard_for(machine_id: str, workers: int) -> int:
     return zlib.crc32(machine_id.encode()) % workers
 
 
+# Only these 4xx statuses mean "try again later"; every other 4xx is final.
+RETRYABLE_STATUSES = frozenset(
+    {HTTPStatus.REQUEST_TIMEOUT, HTTPStatus.TOO_MANY_REQUESTS}
+)
+
+# 2 ** 63 already dwarfs any sensible cap; clamping the exponent keeps a huge
+# retry number from raising OverflowError in the float multiplication.
+MAX_BACKOFF_EXPONENT = 62
+
+
 def classify(status: int) -> Literal["delivered", "retry", "rejected"]:
-    """Skeleton, still to be written."""
-    raise NotImplementedError
+    """Decide what an HTTP status means for a payload.
+
+    Args:
+        status: The status code C2 answered with.
+
+    Returns:
+        ``delivered`` for every 2xx, ``retry`` for 408, 429 and every status from
+        500 up, ``rejected`` for everything else (1xx, 3xx and the other 4xx,
+        which are sent once and never followed).
+    """
+    if HTTPStatus.OK <= status < HTTPStatus.MULTIPLE_CHOICES:
+        return "delivered"
+    if status in RETRYABLE_STATUSES or status >= HTTPStatus.INTERNAL_SERVER_ERROR:
+        return "retry"
+    return "rejected"
 
 
 def backoff_delay(
     retry_number: int, base_s: float, cap_s: float, rng_value: float
 ) -> float:
-    """Skeleton, still to be written."""
-    raise NotImplementedError
+    """Return the wait before the next attempt (capped exponential, equal jitter).
+
+    The ceiling doubles from ``base_s`` up to ``cap_s``; the delay is the lower
+    half of the ceiling plus a random share of the upper half, so it is never 0
+    (a dead C2 is not hammered) and never above the cap.
+
+    Args:
+        retry_number: 1 for the wait after the first failed attempt, then 2, ...
+        base_s: Ceiling of the first wait in seconds.
+        cap_s: Largest ceiling in seconds.
+        rng_value: Random number in [0, 1] (injected so tests are exact).
+
+    Returns:
+        The delay in seconds.
+    """
+    exponent = min(retry_number - 1, MAX_BACKOFF_EXPONENT)
+    ceiling = min(cap_s, base_s * 2**exponent)
+    return ceiling / 2 + rng_value * ceiling / 2
 
 
 def retry_after_seconds(value: str | None) -> float | None:
-    """Skeleton, still to be written."""
-    raise NotImplementedError
+    """Read a ``Retry-After`` header that is a whole number of seconds.
+
+    Args:
+        value: The header value, or None when the header is absent.
+
+    Returns:
+        The seconds, or None for anything else (an HTTP date, a negative or
+        decimal number, empty text), which is ignored.
+    """
+    if value is None:
+        return None
+    text = value.strip()
+    if text.isascii() and text.isdigit():
+        return float(text)
+    return None
 
 
 def config_from_env(environ: Mapping[str, str]) -> ForwarderConfig | None:
@@ -471,37 +523,92 @@ class C2Forwarder:
                 )
 
     async def _deliver(self, item: _Item, progress: _Progress) -> None:
-        """Send one payload once (the retry loop is added in the next step)."""
+        """Send one payload, retrying transient failures, until a terminal outcome.
+
+        Attempts and the time budget count from this payload's first attempt, not
+        from submit, so a payload queued behind a slow one is not expired unseen.
+        Status codes are classified directly (never through an exception-raising
+        helper), so a 302 and a 503 stay distinct.
+        """
         client = self._client
         if client is None:
             raise RuntimeError("the HTTP client is not running")
-        progress.attempts += 1
-        try:
-            response = await client.post(
-                self._config.url,
-                content=item.body,
-                headers={
-                    "Content-Type": "application/json",
-                    "X-Chunk-Id": item.chunk_id,
-                },
-            )
-        except httpx2.TransportError as exc:
-            status = type(exc).__name__
+        config = self._config
+        started = self._clock()
+        while True:
+            progress.attempts += 1
+            retry_after: float | None = None
+            detail: str | None = None
+            try:
+                response = await client.post(
+                    config.url,
+                    content=item.body,
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-Chunk-Id": item.chunk_id,
+                    },
+                )
+            except httpx2.TransportError as exc:
+                verdict = "retry"
+                status: int | str = type(exc).__name__
+            else:
+                status = response.status_code
+                verdict = classify(status)
+                if verdict != "delivered":
+                    detail = repr(response.text[:RESPONSE_DETAIL_MAX_CHARS])
+                if verdict == "retry":
+                    retry_after = retry_after_seconds(
+                        response.headers.get("Retry-After")
+                    )
             progress.last_status = status
-            self._terminal(item, "gave_up", progress.attempts, status)
-            return
-        status_code = response.status_code
-        progress.last_status = status_code
-        if HTTPStatus.OK <= status_code < HTTPStatus.MULTIPLE_CHOICES:
-            self._terminal(item, "delivered", progress.attempts, status_code)
-            return
-        self._terminal(
-            item,
-            "rejected_by_c2",
-            progress.attempts,
-            status_code,
-            detail=repr(response.text[:RESPONSE_DETAIL_MAX_CHARS]),
-        )
+            if verdict == "delivered":
+                self._terminal(item, "delivered", progress.attempts, status)
+                return
+            if verdict == "rejected":
+                self._terminal(
+                    item, "rejected_by_c2", progress.attempts, status, detail=detail
+                )
+                return
+            if progress.attempts >= config.max_attempts:
+                self._terminal(
+                    item,
+                    "gave_up",
+                    progress.attempts,
+                    status,
+                    reason="max_attempts",
+                    detail=detail,
+                )
+                return
+            delay = backoff_delay(
+                progress.attempts,
+                config.backoff_base_s,
+                config.backoff_cap_s,
+                self._rng(),
+            )
+            if retry_after is not None:
+                delay = max(delay, min(retry_after, config.backoff_cap_s))
+            # Never start a sleep that would overshoot the time budget.
+            if (self._clock() - started) + delay >= config.max_total_s:
+                self._terminal(
+                    item,
+                    "gave_up",
+                    progress.attempts,
+                    status,
+                    reason="max_total_time",
+                    detail=detail,
+                )
+                return
+            with self._lock:
+                self._counters["retries"] += 1
+            # DEBUG, so a long outage does not flood the INFO log.
+            logger.debug(
+                "C2 retry chunk_id=%s attempt=%d status=%s delay_s=%.3f",
+                item.chunk_id,
+                progress.attempts,
+                status,
+                delay,
+            )
+            await self._sleep(delay)
 
     def _terminal(
         self,
