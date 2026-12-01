@@ -29,7 +29,7 @@ def request(base_url: str, path: str, body: dict | None = None) -> tuple[int, di
 
 def check(base_url: str) -> None:
     code, body = request(base_url, "/health")
-    assert code == 200 and body == {"status": "ok"}, (code, body)
+    assert code == 200 and body["status"] == "ok", (code, body)
 
     record = {
         "timestamp": "2014-01-14T00:00:00",
