@@ -73,6 +73,25 @@ ENV_VARS = (
     "C2_SHUTDOWN_DRAIN_S",
 )
 
+# Largest accepted value of each numeric knob. A value above it is a mistake (an
+# extra zero) that would exhaust memory or CPU at start-up, so it is handled like
+# any other invalid value: one WARNING and the default (WR-05). The smallest
+# values are checked where each knob is read.
+ENV_MAXIMA: dict[str, float] = {
+    "C2_CONNECT_TIMEOUT_S": 3600.0,
+    "C2_READ_TIMEOUT_S": 3600.0,
+    "C2_WRITE_TIMEOUT_S": 3600.0,
+    "C2_POOL_TIMEOUT_S": 3600.0,
+    "C2_MAX_ATTEMPTS": 1000,
+    "C2_MAX_TOTAL_S": 86_400.0,
+    "C2_BACKOFF_BASE_S": 3600.0,
+    "C2_BACKOFF_CAP_S": 3600.0,
+    "C2_QUEUE_SIZE": 100_000,
+    "C2_WORKERS": 64,
+    "C2_STATS_INTERVAL_S": 86_400.0,
+    "C2_SHUTDOWN_DRAIN_S": 600.0,
+}
+
 # build_failed belongs to the OBS-01 outcome vocabulary, but the code path that
 # raises it (a payload build failure, DELV-07) is Phase 3's. It is listed now so
 # the counter shape does not change later.
@@ -292,8 +311,11 @@ def _read_int(environ: Mapping[str, str], name: str, default: int, minimum: int)
         value = int(raw.strip())
     except ValueError:
         value = None
-    if value is None or value < minimum:
-        _warn_invalid(name, raw, f"expected an integer >= {minimum}", default)
+    maximum = int(ENV_MAXIMA[name])
+    if value is None or not minimum <= value <= maximum:
+        _warn_invalid(
+            name, raw, f"expected an integer from {minimum} to {maximum}", default
+        )
         return default
     return value
 
@@ -317,13 +339,18 @@ def _read_float(
         value = float(raw.strip())
     except ValueError:
         value = None
+    maximum = ENV_MAXIMA[name]
     in_range = value is not None and math.isfinite(value)
     if in_range and value is not None:
         in_range = value >= minimum if minimum_allowed else value > minimum
+        in_range = in_range and value <= maximum
     if value is None or not in_range:
         relation = ">=" if minimum_allowed else ">"
         _warn_invalid(
-            name, raw, f"expected a finite number {relation} {minimum:g}", default
+            name,
+            raw,
+            f"expected a finite number {relation} {minimum:g} and <= {maximum:g}",
+            default,
         )
         return default
     return value

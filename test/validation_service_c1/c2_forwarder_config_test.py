@@ -14,6 +14,7 @@ import httpx2
 import pytest
 
 from validation_service_c1.c2_forwarder import (
+    ENV_MAXIMA,
     ENV_VARS,
     C2Forwarder,
     ForwarderConfig,
@@ -240,6 +241,34 @@ def test_knob_lower_bounds_are_exact(caplog):
     config = parse({"C2_BACKOFF_BASE_S": "5", "C2_BACKOFF_CAP_S": "5"})
     assert (config.backoff_base_s, config.backoff_cap_s) == (5.0, 5.0)
     assert config_records(caplog) == []
+
+
+def test_every_numeric_knob_has_a_maximum():
+    """WR-05: each knob has an upper limit, and no limit is below its default."""
+    assert set(ENV_MAXIMA) == set(KNOBS)
+    for name, (_field, default, _text, _parsed, _rule) in KNOBS.items():
+        assert ENV_MAXIMA[name] >= default, name
+
+
+def test_knob_upper_bounds_are_exact(caplog):
+    """WR-05: the maximum is accepted; anything above falls back with one WARNING."""
+    caplog.set_level(logging.DEBUG, logger="uvicorn.error")
+    for name, (field, default, _text, _parsed, rule) in KNOBS.items():
+        maximum = ENV_MAXIMA[name]
+        at_max = str(int(maximum)) if rule == "int" else repr(maximum)
+        above = str(int(maximum) + 1) if rule == "int" else repr(maximum * 1.0001)
+        # A cap above the (default) base is fine; a base at its maximum needs a cap.
+        extra = {"C2_BACKOFF_CAP_S": at_max} if name == "C2_BACKOFF_BASE_S" else {}
+
+        assert getattr(parse({name: at_max, **extra}), field) == maximum, name
+        assert config_records(caplog) == [], name
+
+        assert getattr(parse({name: above}), field) == default, name
+        (record,) = config_records(caplog)
+        assert record.levelno == logging.WARNING
+        assert record.env_var == name
+        assert repr(above) in record.getMessage()
+        caplog.clear()
 
 
 def test_backoff_cap_below_base_is_raised_to_the_base(caplog):
