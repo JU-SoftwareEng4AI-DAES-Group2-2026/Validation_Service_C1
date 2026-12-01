@@ -51,6 +51,22 @@ DEFAULT_SHUTDOWN_DRAIN_S = 0.0
 RESPONSE_DETAIL_MAX_CHARS = 200
 STOP_JOIN_TIMEOUT_S = 10.0
 
+ENV_VARS = (
+    "C2_URL",
+    "C2_CONNECT_TIMEOUT_S",
+    "C2_READ_TIMEOUT_S",
+    "C2_WRITE_TIMEOUT_S",
+    "C2_POOL_TIMEOUT_S",
+    "C2_MAX_ATTEMPTS",
+    "C2_MAX_TOTAL_S",
+    "C2_BACKOFF_BASE_S",
+    "C2_BACKOFF_CAP_S",
+    "C2_QUEUE_SIZE",
+    "C2_WORKERS",
+    "C2_STATS_INTERVAL_S",
+    "C2_SHUTDOWN_DRAIN_S",
+)
+
 # build_failed belongs to the OBS-01 outcome vocabulary, but the code path that
 # raises it (a payload build failure, DELV-07) is Phase 3's. It is listed now so
 # the counter shape does not change later.
