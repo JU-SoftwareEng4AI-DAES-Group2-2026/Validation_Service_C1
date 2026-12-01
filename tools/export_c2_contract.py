@@ -1,16 +1,16 @@
-"""Write or check the generated C2 contract artefacts.
+"""Write or check the generated example block of the C2 contract doc.
 
 Usage:
-    uv run python tools/export_c2_schema.py
-        Writes the generated contract artefacts that are missing or stale.
-    uv run python tools/export_c2_schema.py --check
+    uv run python tools/export_c2_contract.py
+        Rewrites the example block in docs/c2-contract.md when it is stale.
+    uv run python tools/export_c2_contract.py --check
         Exits 1 and lists stale artefacts, for CI and pre-commit use.
 
-The JSON Schema comes from ``render_schema()`` in the installed package, and the
-example block in docs/c2-contract.md from tools/c2_examples.py, so the committed
-copies can never drift from the model and builder without a test failing. The
-prose of the doc is written by hand; only the region between the two example
-markers is replaced.
+The example block in docs/c2-contract.md comes from tools/c2_examples.py, so the
+committed copy can never drift from the builder without a test failing. The prose
+of the doc is written by hand; only the region between the two example markers is
+replaced. The generated models are checked separately by
+``uv run python -m datamodel_code_generator --check``.
 """
 
 import argparse
@@ -21,10 +21,7 @@ import tempfile
 from pathlib import Path
 from types import ModuleType
 
-from validation_service_c1.c2_contract import render_schema
-
 ROOT = Path(__file__).resolve().parent.parent
-SCHEMA_RELPATH = Path("docs/c2-contract.schema.json")
 DOC_RELPATH = Path("docs/c2-contract.md")
 EXAMPLES_START = "<!-- c2-examples:start -->"
 EXAMPLES_END = "<!-- c2-examples:end -->"
@@ -91,7 +88,7 @@ def expected_artefacts(root: Path) -> dict[Path, str]:
         ``doc_marker_problem``); it is then reported stale by
         ``stale_artefacts``.
     """
-    artefacts = {root / SCHEMA_RELPATH: render_schema()}
+    artefacts: dict[Path, str] = {}
     if doc_marker_problem(root) is None:
         artefacts[root / DOC_RELPATH] = _doc_with_examples(root)
     return artefacts
