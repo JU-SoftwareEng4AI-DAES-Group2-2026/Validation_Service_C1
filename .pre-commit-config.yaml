@@ -11,9 +11,13 @@ repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.17.5
     hooks:
+      # models.py is generated with the locked ruff, which may differ from this
+      # pinned version; test_generated_models_are_current guards it instead.
       - id: ruff-check
         args: [--fix]
+        exclude: ^src/validation_service_c1/c2_client/models\.py$
       - id: ruff-format
+        exclude: ^src/validation_service_c1/c2_client/models\.py$
   - repo: https://github.com/astral-sh/ty-pre-commit
     rev: v0.0.108
     hooks:
