@@ -486,6 +486,8 @@ class C2Forwarder:
         # Payloads logged as dropped reason=shutdown; this is the undelivered count.
         self._shutdown_drops = 0
         self._counters = dict.fromkeys(COUNTER_KEYS, 0)
+        # Instant of the last counters line; start() sets it again.
+        self._last_stats = self._clock()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
         self._stop_event: asyncio.Event | None = None
@@ -513,6 +515,7 @@ class C2Forwarder:
             if self._state != "new":
                 raise RuntimeError("a stopped C2Forwarder cannot be restarted")
             self._state = "running"
+            self._last_stats = self._clock()
             self._thread = threading.Thread(
                 target=self._run, name=THREAD_NAME, daemon=True
             )
@@ -674,6 +677,7 @@ class C2Forwarder:
                 undelivered,
                 extra={"undelivered": undelivered},
             )
+            self._log_counters("final")
 
     def _run(self) -> None:
         try:
@@ -842,6 +846,7 @@ class C2Forwarder:
                 return
             with self._lock:
                 self._counters["retries"] += 1
+            self._maybe_log_stats()
             # DEBUG, so a long outage does not flood the INFO log.
             logger.debug(
                 "C2 retry chunk_id=%s attempt=%d status=%s delay_s=%.3f",
@@ -909,6 +914,29 @@ class C2Forwarder:
                 "reason": reason,
             },
             exc_info=exc_info,
+        )
+        self._maybe_log_stats()
+
+    def _maybe_log_stats(self) -> None:
+        """Log the counters when the stats interval has passed since the last line.
+
+        Called at every outcome and every retry, so a long outage still produces
+        lines and a quiet system produces none. There is no timer task: an
+        interval loop on an injected fake sleep would spin and flood the log.
+        """
+        with self._lock:
+            now = self._clock()
+            if now - self._last_stats < self._config.stats_interval_s:
+                return
+            self._last_stats = now
+        self._log_counters("periodic")
+
+    def _log_counters(self, kind: str) -> None:
+        """Log all counters in one INFO line; kind is "periodic" or "final"."""
+        snapshot = self.counters()
+        pairs = " ".join(f"{key}={value}" for key, value in snapshot.items())
+        logger.info(
+            "C2 counters %s", pairs, extra={"counters": snapshot, "stats": kind}
         )
 
 
