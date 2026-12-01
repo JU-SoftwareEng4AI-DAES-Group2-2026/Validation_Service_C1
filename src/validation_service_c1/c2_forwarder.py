@@ -137,7 +137,9 @@ class _Progress:
 def shard_for(machine_id: str, workers: int) -> int:
     """Map a machine to a worker so one machine always uses the same worker.
 
-    Python's built-in ``hash`` is salted per process, so it is never used here.
+    ``M<number>`` maps by its number, which is balanced for M001..M020 and stable
+    across processes. Python's built-in ``hash`` is salted per process, so it is
+    never used here.
 
     Args:
         machine_id: Machine id such as ``M007``.
@@ -437,6 +439,21 @@ class C2Forwarder:
     ``submit`` may be called from any thread and never blocks or raises.
     ``start`` and ``stop`` block their caller briefly (start waits until the loop
     is ready, stop joins the thread), which matters for Phase 3's lifespan hook.
+
+    Ordering (DELV-05): ``shard_for`` sends one machine to exactly one worker, so
+    that machine's payloads are sent in submission order, and a give-up does not
+    stop the next payload. Different shards are served concurrently on the one
+    loop, so a slow machine does not hold up machines on other shards.
+
+    Bound (DELV-06): at most ``queue_size`` payloads are accepted and not yet
+    finished (queued, in flight or waiting to retry), counted over all shards
+    together. A further ``submit`` returns False at once and logs one ERROR
+    ``dropped reason=queue_full``. The new payload is the one dropped; accepted
+    payloads are never evicted.
+
+    Accepted limit (T-02-12): inside one shard a payload that always fails holds
+    its worker for about 138 s with the default settings (120 s retry budget plus
+    the last attempt's timeouts), which delays the other machines on that shard.
     """
 
     def __init__(
@@ -554,6 +571,11 @@ class C2Forwarder:
             loop = self._loop
             if self._state != "running" or loop is None:
                 reason = "not_running"
+            elif self._pending >= self._config.queue_size:
+                # Decided here, under the lock and on the caller's thread, so a
+                # full backlog is refused at once (D-03). An asyncio queue limit
+                # would only be seen on the loop thread, too late to say False.
+                reason = "queue_full"
             else:
                 # Scheduled while holding the lock, so every accepted item is on
                 # the loop before any stop callback (no orphaned items).
