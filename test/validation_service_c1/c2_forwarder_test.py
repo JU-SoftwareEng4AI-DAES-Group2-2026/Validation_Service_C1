@@ -20,6 +20,7 @@ import pytest
 from validation_service_c1.c2_client.models import MachineDataRequest
 from validation_service_c1.c2_contract import build_c2_requests
 from validation_service_c1.c2_forwarder import (
+    COUNTER_KEYS,
     C2Forwarder,
     ForwarderConfig,
     backoff_delay,
@@ -1019,3 +1020,157 @@ def test_stop_without_drain_does_not_wait_for_a_held_payload(forwarders, caplog)
     (stopped,) = stopped_records(caplog)
     assert stopped.undelivered == 1
     assert_counters_add_up(forwarder)
+
+
+def counters_records(caplog: pytest.LogCaptureFixture, kind: str) -> list[Any]:
+    """Return the counters lines of one kind, "periodic" or "final" (OBS-02)."""
+    return [r for r in caplog.records if getattr(r, "stats", None) == kind]
+
+
+def test_counters_start_at_zero_with_every_key_in_order(forwarders):
+    """OBS-02: seven keys in a fixed order, and the returned dict is a copy."""
+    forwarder = forwarders(Script(200))
+    counters = forwarder.counters()
+    assert list(counters) == list(COUNTER_KEYS)
+    assert list(COUNTER_KEYS) == [
+        "submitted",
+        "delivered",
+        "rejected_by_c2",
+        "gave_up",
+        "dropped",
+        "retries",
+        "build_failed",
+    ]
+    assert set(counters.values()) == {0}
+    counters["delivered"] = 99
+    counters.clear()
+    assert forwarder.counters() == dict.fromkeys(COUNTER_KEYS, 0)
+
+
+def test_start_and_stop_without_submits_logs_zero_counters(forwarders, caplog):
+    """OBS-01, OBS-02: no outcome, no periodic line, one final line with zeros."""
+    caplog.set_level(logging.DEBUG, logger="uvicorn.error")
+    forwarder = forwarders(Script(200))
+    forwarder.start()
+    forwarder.stop()
+    forwarder.stop()
+
+    assert outcome_records(caplog) == []
+    assert counters_records(caplog, "periodic") == []
+    (final,) = counters_records(caplog, "final")
+    assert final.levelno == logging.INFO
+    assert final.getMessage() == (
+        "C2 counters submitted=0 delivered=0 rejected_by_c2=0 gave_up=0 "
+        "dropped=0 retries=0 build_failed=0"
+    )
+    assert final.counters == dict.fromkeys(COUNTER_KEYS, 0)
+    (stopped,) = stopped_records(caplog)
+    assert stopped.undelivered == 0
+    # The final line comes after the "stopped" line.
+    assert caplog.records.index(final) > caplog.records.index(stopped)
+
+
+def test_periodic_counters_line_is_logged_exactly_at_the_interval(forwarders, caplog):
+    """OBS-02: logged when clock - last >= interval, once per instant, none before."""
+    caplog.set_level(logging.DEBUG, logger="uvicorn.error")
+    fake = FakeTime()
+    times = [0.0, 59.999, 60.0, 60.0, 119.999, 120.0]
+    calls: list[str] = []
+
+    async def handler(http_request: httpx2.Request) -> httpx2.Response:
+        # Time moves inside the loop thread, so each outcome sees its own instant.
+        fake.now = times[len(calls)]
+        calls.append(http_request.headers["x-chunk-id"])
+        return httpx2.Response(200)
+
+    config = ForwarderConfig(url=C2_URL, stats_interval_s=60.0, workers=1)
+    forwarder = forwarders(handler, config=config, fake=fake)
+    deliver(forwarder, *[make_request("M001", hour) for hour in range(6)])
+
+    periodic = counters_records(caplog, "periodic")
+    # Events 3 (60.0) and 6 (120.0) log; 59.999, the second 60.0 and 119.999 do not.
+    assert [r.counters["delivered"] for r in periodic] == [3, 6]
+    assert {r.levelno for r in periodic} == {logging.INFO}
+    assert len(counters_records(caplog, "final")) == 1
+
+
+def test_retries_during_an_outage_trigger_the_periodic_counters_line(
+    forwarders, caplog
+):
+    """OBS-02: a long outage still produces counters lines through its retries."""
+    caplog.set_level(logging.DEBUG, logger="uvicorn.error")
+    config = ForwarderConfig(
+        url=C2_URL, max_attempts=100, max_total_s=1000.0, stats_interval_s=60.0
+    )
+    forwarder = forwarders(Script(503), config=config)
+    deliver(forwarder, make_request())
+
+    periodic = counters_records(caplog, "periodic")
+    assert periodic
+    (gave_up,) = outcome_records(caplog)
+    assert gave_up.outcome == "gave_up"
+    assert caplog.records.index(periodic[0]) < caplog.records.index(gave_up)
+    assert periodic[0].counters["retries"] >= 1
+    assert periodic[0].counters["delivered"] == 0
+
+
+def run_mixed(forwarders, caplog) -> C2Forwarder:
+    """Deliver, reject, give up on and drop one payload each; return the forwarder."""
+    caplog.set_level(logging.DEBUG, logger="uvicorn.error")
+    delivered = make_request("M001", 10)
+    rejected = make_request("M002", 10)
+    failing = make_request("M003", 10)
+
+    async def handler(http_request: httpx2.Request) -> httpx2.Response:
+        chunk_id = http_request.headers["x-chunk-id"]
+        if chunk_id == rejected.chunk_id:
+            return httpx2.Response(422, text="rejected by the test C2")
+        if chunk_id == failing.chunk_id:
+            return httpx2.Response(503)
+        return httpx2.Response(200)
+
+    forwarder = forwarders(handler, config=ForwarderConfig(url=C2_URL, max_attempts=2))
+    forwarder.start()
+    assert forwarder.submit(delivered) is True
+    assert forwarder.submit(rejected) is True
+    assert forwarder.submit(failing) is True
+    assert forwarder.submit(None) is False
+    assert forwarder.wait_idle(5) is True
+    forwarder.stop()
+    return forwarder
+
+
+def test_counters_match_outcomes_after_a_mixed_run(forwarders, caplog):
+    """OBS-01, OBS-02: counters add up to the submits and match the outcome records."""
+    forwarder = run_mixed(forwarders, caplog)
+
+    assert forwarder.counters() == {
+        "submitted": 4,
+        "delivered": 1,
+        "rejected_by_c2": 1,
+        "gave_up": 1,
+        "dropped": 1,
+        "retries": 1,
+        "build_failed": 0,
+    }
+    assert_counters_add_up(forwarder)
+    records = outcome_records(caplog)
+    assert sorted(r.outcome for r in records) == [
+        "delivered",
+        "dropped",
+        "gave_up",
+        "rejected_by_c2",
+    ]
+    (final,) = counters_records(caplog, "final")
+    assert final.counters == forwarder.counters()
+
+
+def test_no_payload_content_is_logged(forwarders, caplog):
+    """T-02-14: only ids, counts and statuses reach the log, never readings."""
+    run_mixed(forwarders, caplog)
+
+    assert caplog.records
+    for record in caplog.records:
+        text = record.getMessage() + (record.exc_text or "")
+        for word in ("readings", "schema_version", "temperature"):
+            assert word not in text
