@@ -607,7 +607,7 @@ class C2Forwarder:
         with self._lock:
             return {key: self._counters[key] for key in COUNTER_KEYS}
 
-    def stop(self) -> None:
+    def stop(self, drain_timeout: float | None = None) -> None:
         """Stop the loop thread, close the HTTP client and wait for the thread.
 
         Safe to call more than once. Blocks for up to STOP_JOIN_TIMEOUT_S.

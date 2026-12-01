@@ -82,6 +82,24 @@ class FakeTime:
         await asyncio.sleep(0)
 
 
+class BlockingSleep:
+    """Injected sleep that never finishes: the item stays inside its backoff wait."""
+
+    def __init__(self) -> None:
+        self.delays: list[float] = []
+        self.sleeping = threading.Event()
+
+    def clock(self) -> float:
+        """Return a clock that never moves."""
+        return 0.0
+
+    async def sleep(self, delay: float) -> None:
+        """Record the delay, announce the sleep and wait until cancelled."""
+        self.delays.append(delay)
+        self.sleeping.set()
+        await asyncio.Event().wait()
+
+
 class RecordingTransport(httpx2.MockTransport):
     """A MockTransport that remembers whether the client closed it."""
 
@@ -120,7 +138,7 @@ def forwarders() -> Iterator[Callable[..., C2Forwarder]]:
     def make(
         handler: Callable,
         config: ForwarderConfig | None = None,
-        fake: FakeTime | None = None,
+        fake: FakeTime | BlockingSleep | None = None,
         rng: float = 1.0,
     ) -> C2Forwarder:
         fake = fake or FakeTime()
@@ -761,3 +779,243 @@ def test_same_request_submitted_twice_is_sent_twice(forwarders, caplog):
     assert [r.outcome for r in records] == ["delivered", "delivered"]
     assert [r.chunk_id for r in records] == [request.chunk_id] * 2
     assert forwarder.counters()["delivered"] == 2
+
+
+async def never_answers(http_request: httpx2.Request) -> httpx2.Response:
+    """A C2 that accepts the request and never replies."""
+    await asyncio.Event().wait()
+    return httpx2.Response(200)
+
+
+def build_with_transport(
+    handler: Callable,
+    config: ForwarderConfig,
+    fake: FakeTime | BlockingSleep | None = None,
+) -> tuple[C2Forwarder, RecordingTransport]:
+    """Build a forwarder whose transport the test can inspect."""
+    fake = fake or FakeTime()
+    transport = RecordingTransport(handler)
+    forwarder = C2Forwarder(
+        config,
+        transport=transport,
+        sleep=fake.sleep,
+        clock=fake.clock,
+        rng=lambda: 1.0,
+    )
+    return forwarder, transport
+
+
+def assert_counters_add_up(forwarder: C2Forwarder) -> None:
+    """OBS-02: every submit ends in exactly one outcome once the forwarder rests."""
+    counters = forwarder.counters()
+    assert counters["submitted"] == (
+        counters["delivered"]
+        + counters["rejected_by_c2"]
+        + counters["gave_up"]
+        + counters["dropped"]
+    )
+
+
+def stopped_records(caplog: pytest.LogCaptureFixture) -> list[Any]:
+    """Return the "C2 forwarder stopped" records."""
+    return [r for r in caplog.records if hasattr(r, "undelivered")]
+
+
+def test_stop_closes_the_client_and_logs_each_undelivered_payload_once(caplog):
+    """DELV-08, OBS-01: in flight (attempts 1) and queued (attempts 0) drops add up."""
+    caplog.set_level(logging.DEBUG, logger="uvicorn.error")
+    requests = [make_request("M001", hour) for hour in (10, 11, 12)]
+    entered = threading.Event()
+
+    async def handler(http_request: httpx2.Request) -> httpx2.Response:
+        entered.set()
+        return await never_answers(http_request)
+
+    config = ForwarderConfig(url=C2_URL, queue_size=3, workers=1)
+    forwarder, transport = build_with_transport(handler, config)
+    forwarder.start()
+    try:
+        assert [forwarder.submit(request) for request in requests] == [True] * 3
+        assert entered.wait(5)
+    finally:
+        forwarder.stop()
+
+    records = outcome_records(caplog)
+    assert [r.outcome for r in records] == ["dropped"] * 3
+    assert {r.reason for r in records} == {"shutdown"}
+    assert {r.levelno for r in records} == {logging.ERROR}
+    by_chunk = {r.chunk_id: r for r in records}
+    assert set(by_chunk) == {r.chunk_id for r in requests}
+    assert by_chunk[requests[0].chunk_id].attempts == 1
+    assert by_chunk[requests[1].chunk_id].attempts == 0
+    assert by_chunk[requests[2].chunk_id].attempts == 0
+    (stopped,) = stopped_records(caplog)
+    assert stopped.getMessage() == "C2 forwarder stopped: undelivered=3"
+    assert stopped.undelivered == 3
+    assert stopped.levelno == logging.ERROR
+    assert transport.closed is True
+    assert forwarder.counters()["dropped"] == 3
+    assert_counters_add_up(forwarder)
+    assert forwarder_threads() == []
+
+
+def test_stop_with_nothing_pending_logs_zero_undelivered(caplog):
+    """DELV-08: an idle stop logs undelivered=0 at INFO and closes the client."""
+    caplog.set_level(logging.DEBUG, logger="uvicorn.error")
+    forwarder, transport = build_with_transport(
+        Script(200), ForwarderConfig(url=C2_URL)
+    )
+    forwarder.start()
+    forwarder.stop()
+
+    assert outcome_records(caplog) == []
+    (stopped,) = stopped_records(caplog)
+    assert stopped.getMessage() == "C2 forwarder stopped: undelivered=0"
+    assert stopped.levelno == logging.INFO
+    assert transport.closed is True
+    assert_counters_add_up(forwarder)
+
+
+def test_stop_during_backoff_drops_the_item_with_its_attempts(forwarders, caplog):
+    """DELV-03, DELV-08: a stop inside a backoff sleep drops the item once, with 1."""
+    caplog.set_level(logging.DEBUG, logger="uvicorn.error")
+    failing = make_request("M001", 10)
+    healthy = make_request("M002", 10)
+
+    async def handler(http_request: httpx2.Request) -> httpx2.Response:
+        if http_request.headers["x-chunk-id"] == failing.chunk_id:
+            return httpx2.Response(503)
+        return httpx2.Response(200)
+
+    blocking = BlockingSleep()
+    forwarder = forwarders(handler, fake=blocking)
+    forwarder.start()
+    assert forwarder.submit(failing) is True
+    assert blocking.sleeping.wait(5)
+    # The machine on another shard is served while M001 sits in its backoff sleep.
+    assert forwarder.submit(healthy) is True
+    assert wait_for(lambda: forwarder.counters()["delivered"] == 1)
+    forwarder.stop()
+
+    by_chunk = {r.chunk_id: r for r in outcome_records(caplog)}
+    assert len(outcome_records(caplog)) == 2
+    assert by_chunk[healthy.chunk_id].outcome == "delivered"
+    assert by_chunk[healthy.chunk_id].attempts == 1
+    dropped = by_chunk[failing.chunk_id]
+    assert dropped.outcome == "dropped"
+    assert dropped.reason == "shutdown"
+    assert dropped.attempts == 1
+    assert dropped.status == 503
+    assert blocking.delays == [1.0]
+    assert forwarder.counters()["retries"] == 1
+    assert_counters_add_up(forwarder)
+
+
+def test_stop_is_idempotent_and_refused_from_the_forwarder_thread(forwarders, caplog):
+    """DELV-08, D-02: a second stop is silent; stop() on the loop thread is refused."""
+    caplog.set_level(logging.DEBUG, logger="uvicorn.error")
+    request = make_request("M001", 10)
+    holder: list[C2Forwarder] = []
+    refused: list[RuntimeError] = []
+
+    async def handler(http_request: httpx2.Request) -> httpx2.Response:
+        try:
+            holder[0].stop()
+        except RuntimeError as exc:
+            refused.append(exc)
+        return httpx2.Response(200)
+
+    forwarder = forwarders(handler)
+    holder.append(forwarder)
+    deliver(forwarder, request)
+    forwarder.stop()
+
+    assert len(refused) == 1
+    (record,) = outcome_records(caplog)
+    assert record.outcome == "delivered"
+    assert len(stopped_records(caplog)) == 1
+    assert_counters_add_up(forwarder)
+
+
+def test_start_twice_is_a_no_op_and_restart_after_stop_raises(forwarders, caplog):
+    """D-02: start is idempotent, a stopped forwarder cannot restart, no thread leaks."""
+    caplog.set_level(logging.DEBUG, logger="uvicorn.error")
+    forwarder = forwarders(Script(200))
+    forwarder.start()
+    forwarder.start()
+    started = [r for r in caplog.records if "C2 forwarder started" in r.getMessage()]
+    assert len(started) == 1
+    assert len(forwarder_threads()) == 1
+    forwarder.stop()
+    assert forwarder_threads() == []
+    with pytest.raises(RuntimeError):
+        forwarder.start()
+
+    never_started = forwarders(Script(200))
+    never_started.stop()
+    assert stopped_records(caplog) != []
+    assert len(stopped_records(caplog)) == 1
+    with pytest.raises(RuntimeError):
+        never_started.start()
+    assert forwarder_threads() == []
+
+
+def test_stop_with_drain_returns_as_soon_as_idle(forwarders, caplog):
+    """DELV-08, A2: a positive drain waits for pending work and no longer than that."""
+    caplog.set_level(logging.DEBUG, logger="uvicorn.error")
+    request = make_request("M001", 10)
+    gate = threading.Event()
+    entered = threading.Event()
+
+    async def handler(http_request: httpx2.Request) -> httpx2.Response:
+        entered.set()
+        await asyncio.to_thread(gate.wait, 5.0)
+        return httpx2.Response(200)
+
+    forwarder = forwarders(handler)
+    forwarder.start()
+    stopper = threading.Thread(target=lambda: forwarder.stop(drain_timeout=5))
+    try:
+        assert forwarder.submit(request) is True
+        assert entered.wait(5)
+        stopper.start()
+        # stop() is waiting for the held payload, not cancelling it.
+        stopper.join(0.05)
+        assert stopper.is_alive()
+        gate.set()
+        stopper.join(5)
+        assert not stopper.is_alive()
+    finally:
+        gate.set()
+        stopper.join(5)
+
+    (record,) = outcome_records(caplog)
+    assert record.outcome == "delivered"
+    (stopped,) = stopped_records(caplog)
+    assert stopped.undelivered == 0
+    assert_counters_add_up(forwarder)
+
+
+def test_stop_without_drain_does_not_wait_for_a_held_payload(forwarders, caplog):
+    """DELV-08, T-02-13: drain 0 cancels the held payload and logs it as dropped."""
+    caplog.set_level(logging.DEBUG, logger="uvicorn.error")
+    request = make_request("M001", 10)
+    entered = threading.Event()
+
+    async def handler(http_request: httpx2.Request) -> httpx2.Response:
+        entered.set()
+        return await never_answers(http_request)
+
+    forwarder = forwarders(handler)
+    forwarder.start()
+    assert forwarder.submit(request) is True
+    assert entered.wait(5)
+    forwarder.stop(drain_timeout=0)
+
+    (record,) = outcome_records(caplog)
+    assert record.outcome == "dropped"
+    assert record.reason == "shutdown"
+    assert record.attempts == 1
+    (stopped,) = stopped_records(caplog)
+    assert stopped.undelivered == 1
+    assert_counters_add_up(forwarder)
