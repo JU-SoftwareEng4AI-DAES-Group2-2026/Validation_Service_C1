@@ -17,10 +17,12 @@ The API runs on `0.0.0.0:8000` inside Docker and is published on host port 8000:
 
 | Endpoint | Purpose |
 | --- | --- |
-| http://localhost:8000/health | Health response: `{"status":"ok"}` |
+| http://localhost:8000/health | Health response: `{"status":"ok","model_source":"registry"}` (`fallback` when the bundled model is used) |
 | http://localhost:8000/docs | Interactive API documentation, including POST examples |
 | http://localhost:8000/openapi.json | API schema |
 | `POST http://localhost:8000/v1/chunks` | Validate and impute sensor chunks |
+| http://localhost:8000/v1/model | Loaded unusual-condition model: name, version, alias, type |
+| http://localhost:5000 | MLflow model registry UI |
 
 ```bash
 docker compose ps
