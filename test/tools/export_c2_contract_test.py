@@ -8,7 +8,9 @@ import shutil
 import sys
 from pathlib import Path
 
+import jsonschema
 import pytest
+import yaml
 
 from validation_service_c1.c2_client.models import MachineDataRequest
 
@@ -33,19 +35,23 @@ if examples_spec is None or examples_spec.loader is None:
 c2_examples = importlib.util.module_from_spec(examples_spec)
 examples_spec.loader.exec_module(c2_examples)
 
+SPEC_PATH = REPO_ROOT / "docs" / "c2-openapi.yaml"
+
 DOC_RELPATH = export_c2_contract.DOC_RELPATH
 EXAMPLES_START = export_c2_contract.EXAMPLES_START
 EXAMPLES_END = export_c2_contract.EXAMPLES_END
 
 HEADINGS = [
-    "# C1 -> C2 request contract (C1 side of C2 draft v0.1)",
+    "# C1 -> C2 request contract v2 (C1 side of C2's revised format)",
     "## Approval status",
     "## Endpoint and headers",
+    "## OpenAPI spec and generated models",
     "## Request body",
-    "## Flag policy",
-    "## C1 answers to C2's open items",
+    "## Readings",
+    "## Quality flags",
+    "## Placeholders until detectors exist",
+    "## Imputation",
     "## Delivery semantics",
-    "## JSON Schema",
     "## Questions for C2",
     "## Examples",
 ]
@@ -154,16 +160,16 @@ def test_examples_cover_the_contract_cases():
     assert all(r.temperature is not None for r in requests["M002"].readings)
 
 
-def test_doc_has_the_ten_headings_in_order():
+def test_doc_has_the_planned_headings_in_order():
     """The doc has exactly the planned headings, in order."""
     found = re.findall(r"^#{1,2} .*$", doc_text(), flags=re.MULTILINE)
     assert found == HEADINGS
 
 
-def test_questions_section_asks_all_four_questions():
-    """The Questions for C2 section lists items (a) to (d)."""
+def test_questions_section_asks_questions_a_to_h():
+    """The Questions for C2 section lists items (a) to (h)."""
     body = section("## Questions for C2")
-    for label in "abcd":
+    for label in "abcdefgh":
         assert f"- **({label})**" in body
 
 
@@ -174,6 +180,44 @@ def test_doc_states_delivery_limits_and_pending_approval():
     assert "restart" in text
     assert "exactly-once" not in text.replace("not promise exactly-once", "")
     assert "| c2 approval | pending |" in text
+
+
+def test_doc_states_that_detector_values_are_placeholders():
+    """C2 is told plainly that the detector fields carry placeholder values."""
+    body = section("## Placeholders until detectors exist")
+    assert "C1 has no anomaly detector and no drift detector yet." in body
+    assert "c1-unusual-condition" in body
+    assert '"detected": false' in body
+    assert '"sensors": []' in body
+    assert '"since": null' in body
+
+
+def test_doc_points_at_the_openapi_spec():
+    """The doc names the spec and the staleness check, not the retired v0.1 files."""
+    text = doc_text()
+    assert "c2-openapi.yaml" in text
+    assert "datamodel_code_generator --check" in text
+    # Built from parts so a repo-wide search for the retired names stays empty.
+    assert "c2-contract.schema" + ".json" not in text
+    assert "export_c2" + "_schema" not in text
+
+
+def test_example_json_blocks_validate_against_the_spec():
+    """Every fenced json example is accepted by the OpenAPI request schema."""
+    with SPEC_PATH.open(encoding="utf-8") as handle:
+        components = yaml.safe_load(handle)["components"]
+    validator = jsonschema.Draft202012Validator(
+        {"$ref": "#/components/schemas/MachineDataRequest", "components": components}
+    )
+    blocks = re.findall(r"```json\n(.*?)\n```", examples_region(), flags=re.DOTALL)
+    assert len(blocks) == len(c2_examples.example_requests())
+    for block in blocks:
+        assert list(validator.iter_errors(json.loads(block))) == []
+
+
+def test_doc_has_no_internal_decision_ids():
+    """The doc is for the C2 team and carries no internal planning IDs."""
+    assert re.search(r"\bD-\d{2}\b", doc_text()) is None
 
 
 def test_missing_start_marker_is_stale_and_write_refuses(tmp_path):

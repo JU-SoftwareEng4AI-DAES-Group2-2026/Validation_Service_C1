@@ -1,94 +1,151 @@
-# C1 -> C2 request contract (C1 side of C2 draft v0.1)
+# C1 -> C2 request contract v2 (C1 side of C2's revised format)
 
 C1 (Sensor Quality and Data Validation Service) forwards cleaned sensor data for
-one machine at a time to C2 (fault prediction). This document is C1's side of C2's
-draft v0.1. It states what C1 sends, how C1 answers C2's open items, how delivery
-behaves and what C1 still needs C2 to confirm.
+one machine per request to C2 (anomaly detection). This document is C1's side of
+C2's revised format of 2026-12-01. It replaces C1's doc for C2 draft v0.1
+(2026-11-30). It states what C1 sends, how delivery behaves, which values are
+placeholders and what C1 still needs C2 to confirm.
 
 ## Approval status
 
 | Item | Status |
 |------|--------|
-| Contract draft | C2 draft v0.1, adopted by C1 on 2026-11-30 |
-| Handed to C2 | 2026-11-30 via course channel |
+| Contract version | v2, C2's revised format of 2026-12-01, schema_version 1.0, adopted by C1 on 2026-12-01 |
+| Supersedes | C2 draft v0.1, handed to C2 on 2026-11-30 |
+| Handed to C2 | Not yet |
 | C2 approval | Pending |
 | Approved by / date | None yet |
 
-This file is the source of truth for C1's side of the contract. It reaches C2
+When C2 answers, the date and the approver are recorded here. This file reaches C2
 through the course channel (a shared doc or chat), not as a pull request review.
-When C2 answers, the approval is recorded here with the date and the approver.
 
 ## Endpoint and headers
 
-- `POST {C2_URL}/api/v1/data`, where `{C2_URL}` is the base URL of C2.
+- `POST {C2_URL}/api/v1/data`, where `{C2_URL}` is the base URL of C2. The path is
+  unchanged from v0.1.
 - `Content-Type: application/json`. No authentication.
 - One machine per request. A chunk that covers several machines produces one
   request per machine.
-- `X-Chunk-Id: {machine_id}-{earliest reading timestamp}`, with the timestamp in
-  the same UTC `Z` format as the readings (for example `M001-2014-01-14T10:00:00Z`).
-  The value is identical across retries of the same request. It is sent only as a
-  header and never appears in the body.
+- C1 does not split a chunk by calendar day. The upstream usually sends one
+  machine-day per chunk, so C2 typically receives one request per machine per day.
+- `X-Chunk-Id` is an optional header with the same value as the body `chunk_id`
+  (for example `M001-2014-01-14T10:00:00Z`). C1 sends it while C2 wants it.
+
+## OpenAPI spec and generated models
+
+The machine-checkable contract is [docs/c2-openapi.yaml](c2-openapi.yaml)
+(OpenAPI 3.1, JSON Schema 2020-12). C1 wrote it from C2's message. C1's Pydantic
+models are generated from it with datamodel-code-generator, and a CI test
+(`uv run python -m datamodel_code_generator --check`) fails when the models drift
+from the spec. The spec replaces the separate JSON Schema file of v0.1.
+
+The spec states these rules as `if`/`then` clauses:
+
+- A null sensor value carries exactly one `left_missing` flag for that sensor, and
+  no `imputed` flag.
+- A present sensor value never carries a `left_missing` flag.
+- `unusual_operating_condition` is null when the reading has at least one quality
+  flag, and a boolean otherwise.
+- `original_value` is null for `missing_value` flags.
+- `data_drift.sensors` is empty when `detected` is false, and has at least one
+  sensor and a `since` string when `detected` is true.
+
+These rules are enforced only by C1's models, not by the spec:
+
+- Non-finite numbers (`NaN`, `Infinity`).
+- Calendar validity of timestamps (month 13).
+- Calendar validity of `data_drift.since`.
+- At most one flag per sensor and issue.
+- Readings strictly ascending by instant, with no duplicate timestamps.
+- `chunk_id` equal to `machine_id`, a hyphen and the first reading's timestamp.
 
 ## Request body
 
-The body has two top-level fields, both required and no others:
+The body has these six fields, all required and no others:
 
 | Field | Type | Rules |
 |-------|------|-------|
+| `schema_version` | string | `1.0` |
+| `chunk_id` | string | `{machine_id}-{earliest reading timestamp}`, with the timestamp in the readings' UTC `Z` format (for example `M001-2014-01-14T10:00:00Z`). Identical across rebuilds and retries of the same chunk. |
 | `machine_id` | string | `M001` to `M020`, exact match |
-| `sensor_readings` | array | At least one reading, sorted by timestamp |
+| `model_version` | string | `c1-unusual-condition` (a placeholder, see below) |
+| `data_drift` | object | `detected`, `sensors`, `since` (a placeholder, see below) |
+| `readings` | array | At least one reading, sorted by timestamp |
 
-Each element of `sensor_readings` has these fields, all required and no others:
+## Readings
+
+Each element of `readings` has these fields, all required and no others:
 
 | Field | Type | Rules |
 |-------|------|-------|
 | `timestamp` | string | UTC with a `Z` suffix, for example `2014-01-14T10:00:00Z`. Microseconds appear only when non-zero. Naive upstream timestamps are treated as UTC; offsets are converted to UTC. |
 | `operating_mode` | string | `NORMAL`, `HIGH_LOAD`, `IDLE` or `OVERLOAD`. `OVERLOAD` is sent unchanged. |
 | `temperature`, `vibration`, `pressure`, `rpm`, `power` | number or null | JSON numbers sent as floats exactly as C1 holds them, so whole numbers arrive with a `.0` suffix (`1500.0`) and `rpm` may be fractional because an imputed median can be (for example `1500.5`). Null only for a machine-level null: that machine sent no value for that sensor in any of its readings in the chunk. Readings from other machines never fill it. |
-| `flags` | object | See the flag policy below |
+| `unusual_operating_condition` | boolean or null | A placeholder, see below. |
+| `quality_flags` | array | See below. `[]` for a clean reading. |
 
-## Flag policy
+## Quality flags
 
-- Vocabulary: `missing_value`, `value_spike`, `sensor_drift`.
-- `missing_value` marks a value that C1 imputed and a value that is still missing.
-- A sensor value of `null` always comes with `missing_value` in that sensor's flag
-  list. C1's request model rejects anything else, so C1 cannot send a bare null.
-- `flags` has a key only for sensors that are flagged. Each list is non-empty and
-  has no duplicates. A clean reading has `"flags": {}`.
-- `value_spike` and `sensor_drift` are part of the vocabulary but C1 never emits
-  them until spike detection (M3) and drift detection (M4) exist.
+Each element of `quality_flags` has four fields, all required and no others:
+`sensor`, `issue`, `action` and `original_value`.
 
-## C1 answers to C2's open items
+- `sensor` is one of `temperature`, `vibration`, `pressure`, `rpm`, `power`.
+- `issue` is only `missing_value` until spike and drift detection exist.
+- `action` is `imputed` when the value is C1's imputed number, and `left_missing`
+  when the value is null because the machine sent no value for that sensor
+  anywhere in the chunk.
+- `original_value` is null for `missing_value` flags.
+- There is at most one flag per sensor and issue.
+- Flags in a reading follow the order temperature, vibration, pressure, rpm, power.
+- A clean reading has `"quality_flags": []`.
 
-1. **Missing values.** C1 imputes with the median of the same sensor for the same
-   machine and operating mode within the chunk, and falls back to the machine's
-   median across all modes.
-2. **Flags after imputation.** Imputed values stay flagged `missing_value`.
-3. **Spikes.** Spike detection and `value_spike` come with M3, a later milestone.
-   Not emitted yet.
-4. **Drift.** Drifting values are kept as they are and flagged `sensor_drift` once
-   M4 exists. Not emitted yet.
-5. **Nulls.** A sensor value is `null` only as a machine-level null: that machine
-   has no value for that sensor in any of its readings in the chunk, so there is
-   nothing to impute from. Such a value carries `missing_value`.
+## Placeholders until detectors exist
 
-**Preferred fallback if C2 refuses null.** C1 would withhold that machine's
-request for the chunk and log it. A machine-level null means the sensor is missing
-from every reading of that machine in the chunk, so dropping the readings and
-dropping the request come to the same thing. This fallback is not implemented. It
-will be decided after C2 answers question (a).
+C1 has no anomaly detector and no drift detector yet. Three fields therefore carry
+fixed placeholder values:
+
+- `unusual_operating_condition` is `false` for a reading without quality flags and
+  `null` for a flagged reading.
+- `data_drift` is always `{"detected": false, "sensors": [], "since": null}`.
+- `model_version` is the constant `c1-unusual-condition` (taken from C2's example),
+  and `schema_version` is `1.0`.
+
+These are placeholders, not detector output. C2 should not read `false` as a model
+verdict. Real detection comes in a later phase, and C1 will announce it before the
+values change.
+
+## Imputation
+
+C1 fills a missing sensor value with the median of the same sensor for the same
+machine and operating mode within the chunk. If that machine has no value for the
+sensor in that mode, C1 falls back to the machine's median across all modes. Other
+machines never fill a gap. The filled value is flagged `missing_value` with action
+`imputed`.
+
+A machine-level null is a sensor for which that machine has no value in any of its
+readings in the chunk, so there is nothing to impute from. It is sent as `null`
+with a `missing_value` flag with action `left_missing`.
+
+**Preferred fallback if C2 refuses null.** C1 would withhold that machine's request
+for the chunk and log it. A machine-level null means the sensor is missing from
+every reading of that machine in the chunk, so dropping the readings and dropping
+the request come to the same thing. This fallback is not implemented. It will be
+decided after C2 answers question (a).
 
 ## Delivery semantics
 
+This describes how C1's forwarder will behave. The forwarder is still being built,
+so none of this is running yet.
+
 - **At-least-once.** C1 does not promise exactly-once delivery. A request may reach
-  C2 more than once. C2 can deduplicate on `X-Chunk-Id`. C1 assumes that the same
-  `X-Chunk-Id` always means the same content.
+  C2 more than once. C2 can deduplicate on the body `chunk_id`. C1 assumes that the
+  same `chunk_id` always means the same content.
 - **Ingest never waits on C2.** C1 acknowledges a chunk to its caller first and
   forwards afterwards in the background.
 - **Retried:** connection errors, timeouts, `408`, `429` and `5xx` (including `500`
   and `503`). Retries use capped exponential backoff with jitter, bounded by a
   maximum number of attempts and a maximum total time. The values are set after C2
-  answers question (d).
+  answers question (h).
 - **Not retried, logged:** every other `4xx` (including `400` and `422`) and any
   `3xx`.
 - **Ordering.** Requests for one machine are delivered in submission order.
@@ -106,43 +163,39 @@ C2's documented responses, and what C1 does with each:
 | `500` | `{error, detail}` | Retried |
 | `503` | `{error, detail}` | Retried |
 
-## JSON Schema
-
-The machine-checkable schema is [`c2-contract.schema.json`](c2-contract.schema.json)
-(JSON Schema 2020-12). It is generated from C1's request model by
-`tools/export_c2_schema.py`; do not edit it by hand. A test fails when the committed
-file differs from the model.
-
-The schema expresses `flags` keys with `propertyNames` (2020-12 and OpenAPI 3.1),
-and the rule that a null value needs `missing_value` as `if/then` clauses. Two
-things are enforced only by C1's request model and not by the schema: non-finite
-numbers (`NaN`, `Infinity`) and calendar validity of timestamps (month 13).
-
 ## Questions for C2
 
-- **(a)** Null values: may a sensor value be `null` (always with `missing_value`)?
-  C1 sends it only as a machine-level null, defined under Request body.
-- **(b)** `OVERLOAD`: can C2 add `OVERLOAD` to its `operating_mode` enum? C1 sends
-  it unchanged.
-- **(c)** Duplicates and ordering: C1 delivers at-least-once and sends
-  `X-Chunk-Id`. Will C2 deduplicate on it, and does C2 need per-machine ordering of
-  requests?
-- **(d)** Outage window: how long can C2 be unavailable, and how long must C1 keep
+- **(a)** Null values: may a sensor value be `null` with a `left_missing` flag?
+  C1 sends it only as a machine-level null, defined under Imputation.
+- **(b)** Flag vocabularies: are `missing_value` (the only issue) and `imputed` /
+  `left_missing` (the only actions) acceptable as closed vocabularies for now, and
+  is `original_value` null for `missing_value` flags acceptable?
+- **(c)** `unusual_operating_condition`: is null acceptable when the reading has a
+  quality flag, with a boolean otherwise?
+- **(d)** `data_drift`: is the empty form `{"detected": false, "sensors": [],
+  "since": null}` acceptable, in particular `since` null when nothing is detected?
+- **(e)** `X-Chunk-Id`: is the header still wanted now that `chunk_id` is in the
+  body? The path stays `/api/v1/data`.
+- **(f)** `OVERLOAD`: can C2 accept `OVERLOAD` as an `operating_mode`? C1 sends it
+  unchanged.
+- **(g)** Duplicates and ordering: C1 delivers at-least-once. Will C2 deduplicate
+  on `chunk_id`, and does C2 need per-machine ordering of requests? C1 assumes the
+  same `chunk_id` always means the same content.
+- **(h)** Outage window: how long can C2 be unavailable, and how long must C1 keep
   retrying? This sets C1's retry limits.
 
 Assumptions C2 should confirm:
 
-- JSON Schema dialect and tooling (A1): C2's tooling understands 2020-12
-  `propertyNames`. If C2 uses OpenAPI 3.0, C1 would publish a variant with an
-  explicit five-field flags object.
-- At least one reading per request (A3): `sensor_readings` is never empty.
-- Naive upstream timestamps are treated as UTC (A4).
-- Floats such as `1500.0` are accepted where C2's draft example shows `1500` (A5).
-- Sub-second timestamps are allowed (A6).
+- The response bodies are unchanged from v0.1 (the table under Delivery semantics).
+- C2 accepts the OpenAPI YAML instead of a bare JSON Schema file.
+- Floats such as `1500.0` are accepted where C2's example shows `1500`.
+- Sub-second timestamps are allowed.
+- Naive upstream timestamps are treated as UTC.
+- At least one reading per request: `readings` is never empty.
 
 ## Examples
 
-The block below is generated by `uv run python tools/export_c2_schema.py` from
+The block below is generated by `uv run python tools/export_c2_contract.py` from
 `tools/c2_examples.py` and must not be edited by hand.
 
 <!-- c2-examples:start -->

@@ -10,20 +10,31 @@ Checks a running API's health, validation and imputation over HTTP. Uses only
 Python's standard library. Run `python tools/docker_smoke_test.py --url http://localhost:8000`
 or `docker compose exec -T validation-service python tools/docker_smoke_test.py`.
 
-## export_c2_schema.py
+## export_c2_contract.py
 
-Writes the generated C2 contract artefacts: `docs/c2-contract.schema.json` (from the
-request model) and the example block between the `c2-examples` markers in
-`docs/c2-contract.md`. The examples come from `tools/c2_examples.py`, which the tool
+Writes or checks the generated example block in `docs/c2-contract.md`, between the
+`c2-examples` markers. The examples come from `tools/c2_examples.py`, which the tool
 loads by file path and which runs the real ingest-to-builder path. The prose in the
 doc is never touched.
 
 ```bash
-uv run python tools/export_c2_schema.py          # write stale artefacts
-uv run python tools/export_c2_schema.py --check  # exit 1 and list stale artefacts
+uv run python tools/export_c2_contract.py          # write a stale example block
+uv run python tools/export_c2_contract.py --check  # exit 1 and list stale artefacts
 ```
 
 Tests run the same check in CI and in the Docker test stage.
+
+## Generated C2 client models
+
+`docs/c2-openapi.yaml` is the source of C1's models for the C2 request. Run
+`uv run datamodel-codegen` to write `src/validation_service_c1/c2_client/models.py`,
+and `uv run python -m datamodel_code_generator --check` to verify that the committed
+file is current. Never edit `models.py` by hand.
+
+After any change to the spec, or a bump of datamodel-code-generator or ruff in
+`uv.lock`, regenerate the models and commit them. The staleness test in
+`test/validation_service_c1/c2_openapi_spec_test.py` runs in CI and in the Docker
+test stage, so a stale file fails the build.
 
 ## capture_golden_responses.py
 
