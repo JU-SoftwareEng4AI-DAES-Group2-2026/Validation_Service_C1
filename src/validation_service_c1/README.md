@@ -43,6 +43,17 @@ C2's response body is never logged, because a 422 from a FastAPI service echoes
 the request and with it the sensor readings. A `rejected_by_c2` or `gave_up` line
 carries the status and only the content type and declared length of the answer.
 
+On shutdown (`stop()`), every payload that has no outcome yet is logged once as
+`dropped reason=shutdown` and counted in the `undelivered` line. Read the
+`attempts` field of that line: `attempts=0` means the payload was never sent;
+`attempts>=1` means the **outcome is unknown**, because the request may already
+have reached C2 and only the answer was cut off. C1 therefore sends the same
+`X-Chunk-Id` on every attempt, and C2 has to de-duplicate on it if a chunk is
+replayed after a restart. That de-duplication is not yet part of the agreed
+contract; confirm it with the C2 team. No drain is done by default
+(`C2_SHUTDOWN_DRAIN_S=0`), because Azure gives containers only seconds before
+SIGKILL.
+
 Settings come from environment variables, read once when the forwarder is
 built:
 

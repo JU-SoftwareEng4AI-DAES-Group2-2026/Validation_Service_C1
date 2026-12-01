@@ -541,6 +541,11 @@ class C2Forwarder:
     ``dropped reason=queue_full``. The new payload is the one dropped; accepted
     payloads are never evicted.
 
+    Shutdown (WR-06): a payload dropped with ``reason=shutdown`` and ``attempts``
+    of 1 or more has an unknown outcome, because C2 may have received the request
+    before the cancellation. The same ``X-Chunk-Id`` is sent on every attempt so
+    that C2 can de-duplicate; whether it does is for the C2 contract to settle.
+
     Accepted limit (T-02-12): inside one shard a payload that always fails holds
     its worker for about 138 s with the default settings (120 s retry budget plus
     the last attempt, which is cut off after the sum of its four timeouts, 18 s by

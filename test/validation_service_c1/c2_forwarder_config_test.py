@@ -390,3 +390,14 @@ def test_readme_documents_every_forwarder_env_var():
     assert "## c2_forwarder.py" in text
     assert [name for name in ENV_VARS if name not in text] == []
     assert set(ENV_VARS) == {"C2_URL", *KNOBS}
+
+
+def test_readme_documents_that_a_shutdown_drop_after_a_send_has_an_unknown_outcome():
+    """WR-06: operators are told what attempts>=1 means and that C2 must de-duplicate."""
+    text = " ".join(README.read_text(encoding="utf-8").split())
+
+    assert "reason=shutdown" in text
+    assert "`attempts=0` means the payload was never sent" in text
+    assert "**outcome is unknown**" in text
+    assert "`X-Chunk-Id`" in text
+    assert "de-duplicate" in text
