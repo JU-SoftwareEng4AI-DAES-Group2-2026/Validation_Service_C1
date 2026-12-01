@@ -10,6 +10,7 @@ and pass in any order.
 import asyncio
 import logging
 import threading
+import zlib
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -25,6 +26,7 @@ from validation_service_c1.c2_forwarder import (
     build_forwarder_from_env,
     classify,
     retry_after_seconds,
+    shard_for,
 )
 from validation_service_c1.schema import SensorBatch
 from validation_service_c1.service import process_chunk
@@ -473,3 +475,289 @@ def test_unexpected_exception_gives_up_and_the_worker_keeps_running(forwarders, 
     assert by_chunk[first.chunk_id].attempts == 1
     assert by_chunk[first.chunk_id].exc_info
     assert by_chunk[second.chunk_id].outcome == "delivered"
+
+
+def wait_for(predicate: Callable[[], bool], timeout: float = 5.0) -> bool:
+    """Poll a condition with bounded Event waits (never a blocking sleep)."""
+    pause = threading.Event()
+    waited = 0.0
+    while not predicate():
+        if waited >= timeout:
+            return False
+        pause.wait(0.005)
+        waited += 0.005
+    return True
+
+
+def test_shard_for_uses_the_machine_number_and_is_stable():
+    """DELV-05: M<digits> maps by its number modulo workers, balanced for M001..M020."""
+    machines = [f"M{n:03d}" for n in range(1, 21)]
+    expected = [1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0]
+    assert [shard_for(machine, 4) for machine in machines] == expected
+    for workers in range(1, 9):
+        for machine in machines:
+            shard = shard_for(machine, workers)
+            assert shard in range(workers)
+            assert shard == int(machine[1:]) % workers
+            assert shard == shard_for(machine, workers)
+
+
+def test_shard_for_falls_back_to_crc32_for_other_ids():
+    """DELV-05: any other id uses zlib.crc32, never the salted built-in hash."""
+    assert shard_for("X-1", 4) == 3
+    for machine in ["X-1", "machine", "M01A"]:
+        for workers in range(1, 9):
+            assert shard_for(machine, workers) == zlib.crc32(machine.encode()) % workers
+
+
+@pytest.mark.parametrize("workers", [1, 4, 32])
+def test_same_machine_requests_are_delivered_in_submission_order(
+    forwarders, caplog, workers
+):
+    """DELV-05, OBS-01: a retry of A never lets B or C overtake it."""
+    caplog.set_level(logging.DEBUG, logger="uvicorn.error")
+    first, second, third = (make_request("M001", hour) for hour in (10, 11, 12))
+    script = Script(503, 200)
+    config = ForwarderConfig(url=C2_URL, workers=workers)
+    forwarder = forwarders(script, config=config)
+    deliver(forwarder, first, second, third)
+
+    assert [chunk for chunk, _ in script.calls] == [
+        first.chunk_id,
+        first.chunk_id,
+        second.chunk_id,
+        third.chunk_id,
+    ]
+    assert [record.chunk_id for record in outcome_records(caplog)] == [
+        first.chunk_id,
+        second.chunk_id,
+        third.chunk_id,
+    ]
+
+
+def test_single_worker_delivers_all_machines_in_global_submission_order(forwarders):
+    """DELV-05: with one worker every machine shares shard 0 and order is global."""
+    requests = [
+        make_request("M001", 10),
+        make_request("M002", 10),
+        make_request("M001", 11),
+    ]
+    script = Script(200)
+    forwarder = forwarders(script, config=ForwarderConfig(url=C2_URL, workers=1))
+    deliver(forwarder, *requests)
+
+    assert [chunk for chunk, _ in script.calls] == [r.chunk_id for r in requests]
+
+
+def test_other_machines_are_delivered_while_one_machine_is_held(forwarders, caplog):
+    """DELV-05: machines on different shards go out concurrently."""
+    caplog.set_level(logging.DEBUG, logger="uvicorn.error")
+    held = make_request("M001", 10)
+    other = make_request("M002", 10)
+    gate = threading.Event()
+    m002_answered = threading.Event()
+
+    async def handler(http_request: httpx2.Request) -> httpx2.Response:
+        if http_request.headers["x-chunk-id"] == held.chunk_id:
+            await asyncio.to_thread(gate.wait, 5.0)
+        else:
+            m002_answered.set()
+        return httpx2.Response(200)
+
+    forwarder = forwarders(handler, config=ForwarderConfig(url=C2_URL, workers=4))
+    forwarder.start()
+    try:
+        assert forwarder.submit(held) is True
+        assert forwarder.submit(other) is True
+        assert m002_answered.wait(5)
+        # M002's outcome is logged while M001 is still held.
+        assert wait_for(lambda: forwarder.counters()["delivered"] == 1)
+        gate.set()
+        assert forwarder.wait_idle(5) is True
+    finally:
+        gate.set()
+        forwarder.stop()
+
+    assert [record.chunk_id for record in outcome_records(caplog)] == [
+        other.chunk_id,
+        held.chunk_id,
+    ]
+
+
+def test_full_queue_drops_new_payloads_without_blocking(forwarders, caplog):
+    """DELV-06, D-03, T-02-09, T-02-10: the bound holds globally and never blocks."""
+    caplog.set_level(logging.DEBUG, logger="uvicorn.error")
+    requests = [make_request("M001", hour) for hour in range(10)]
+    gate = threading.Event()
+
+    async def handler(http_request: httpx2.Request) -> httpx2.Response:
+        await asyncio.to_thread(gate.wait, 5.0)
+        return httpx2.Response(200)
+
+    config = ForwarderConfig(url=C2_URL, queue_size=3)
+    forwarder = forwarders(handler, config=config)
+    forwarder.start()
+    results: list[bool] = []
+
+    def submit_all() -> None:
+        results.extend(forwarder.submit(request) for request in requests)
+
+    try:
+        submitter = threading.Thread(target=submit_all)
+        submitter.start()
+        submitter.join(5)
+        # C2 is still held, so a blocking submit would still be running here.
+        assert not submitter.is_alive()
+        assert results == [True] * 3 + [False] * 7
+        dropped = [r for r in outcome_records(caplog) if r.outcome == "dropped"]
+        assert len(dropped) == 7
+        assert {r.reason for r in dropped} == {"queue_full"}
+        assert {r.levelno for r in dropped} == {logging.ERROR}
+        # Payloads already accepted are never evicted for the newer ones.
+        assert {r.chunk_id for r in dropped} == {r.chunk_id for r in requests[3:]}
+        gate.set()
+        assert forwarder.wait_idle(5) is True
+    finally:
+        gate.set()
+        forwarder.stop()
+
+    delivered = [r for r in outcome_records(caplog) if r.outcome == "delivered"]
+    assert [r.chunk_id for r in delivered] == [r.chunk_id for r in requests[:3]]
+    counters = forwarder.counters()
+    assert counters["submitted"] == 10
+    assert counters["delivered"] == 3
+    assert counters["dropped"] == 7
+
+
+def test_queue_bound_counts_all_shards_together(forwarders, caplog):
+    """DELV-06: queue_size is one global bound, not a per-worker bound."""
+    caplog.set_level(logging.DEBUG, logger="uvicorn.error")
+    machines = ["M001", "M002", "M003", "M004"]
+    requests = [make_request(machine, 10) for machine in machines]
+    gate = threading.Event()
+
+    async def handler(http_request: httpx2.Request) -> httpx2.Response:
+        await asyncio.to_thread(gate.wait, 5.0)
+        return httpx2.Response(200)
+
+    config = ForwarderConfig(url=C2_URL, queue_size=2, workers=4)
+    forwarder = forwarders(handler, config=config)
+    forwarder.start()
+    try:
+        results = [forwarder.submit(request) for request in requests]
+        assert results == [True, True, False, False]
+        gate.set()
+        assert forwarder.wait_idle(5) is True
+    finally:
+        gate.set()
+        forwarder.stop()
+
+    assert forwarder.counters()["delivered"] == 2
+    assert forwarder.counters()["dropped"] == 2
+
+
+def test_submit_before_start_and_after_stop_is_dropped_not_raised(forwarders, caplog):
+    """DELV-06, D-03: submit outside the running state returns False, never raises."""
+    caplog.set_level(logging.DEBUG, logger="uvicorn.error")
+    script = Script(200)
+    forwarder = forwarders(script)
+    before = make_request("M001", 10)
+    after = make_request("M001", 11)
+
+    assert forwarder.submit(before) is False
+    forwarder.start()
+    forwarder.stop()
+    assert forwarder.submit(after) is False
+
+    assert script.calls == []
+    records = outcome_records(caplog)
+    assert [r.chunk_id for r in records] == [before.chunk_id, after.chunk_id]
+    assert {r.outcome for r in records} == {"dropped"}
+    assert {r.reason for r in records} == {"not_running"}
+    assert {r.levelno for r in records} == {logging.ERROR}
+
+
+def test_submit_of_a_non_request_is_dropped_not_raised(forwarders, caplog):
+    """D-03, OBS-01: submit(None) returns False and logs one invalid_request drop."""
+    caplog.set_level(logging.DEBUG, logger="uvicorn.error")
+    forwarder = forwarders(Script(200))
+    forwarder.start()
+    assert forwarder.submit(None) is False
+    forwarder.stop()
+
+    (record,) = outcome_records(caplog)
+    assert record.outcome == "dropped"
+    assert record.reason == "invalid_request"
+    assert record.chunk_id == "-"
+    assert record.levelno == logging.ERROR
+
+
+def test_concurrent_submits_from_many_threads_each_send_their_own_body(forwarders):
+    """DELV-02, D-03: eight threads released together each send their own bytes."""
+    requests = [make_request(f"M{n:03d}", 10) for n in range(1, 9)]
+    expected = {r.chunk_id: r.to_wire_json().encode() for r in requests}
+    script = Script(200)
+    forwarder = forwarders(script)
+    forwarder.start()
+    barrier = threading.Barrier(8)
+    results: list[bool] = []
+
+    def submit_one(request: MachineDataRequest) -> None:
+        barrier.wait(5)
+        results.append(forwarder.submit(request))
+
+    threads = [threading.Thread(target=submit_one, args=(r,)) for r in requests]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+    assert forwarder.wait_idle(5) is True
+    forwarder.stop()
+
+    assert results == [True] * 8
+    assert len(script.calls) == 8
+    assert dict(script.calls) == expected
+
+
+def test_request_changed_after_submit_is_sent_as_submitted(forwarders):
+    """DELV-02, WR-01: the bytes are captured at submit, later edits do not leak."""
+    first = make_request("M001", 10)
+    changed = make_request("M001", 11)
+    captured = changed.to_wire_json().encode()
+    gate = threading.Event()
+    seen: dict[str, bytes] = {}
+
+    async def handler(http_request: httpx2.Request) -> httpx2.Response:
+        seen[http_request.headers["x-chunk-id"]] = http_request.content
+        if http_request.headers["x-chunk-id"] == first.chunk_id:
+            await asyncio.to_thread(gate.wait, 5.0)
+        return httpx2.Response(200)
+
+    forwarder = forwarders(handler, config=ForwarderConfig(url=C2_URL, workers=1))
+    forwarder.start()
+    try:
+        assert forwarder.submit(first) is True
+        assert forwarder.submit(changed) is True
+        changed.readings.append(changed.readings[0])
+        gate.set()
+        assert forwarder.wait_idle(5) is True
+    finally:
+        gate.set()
+        forwarder.stop()
+
+    assert seen[changed.chunk_id] == captured
+
+
+def test_same_request_submitted_twice_is_sent_twice(forwarders, caplog):
+    """OBS-01: the forwarder never merges or de-duplicates on chunk_id."""
+    caplog.set_level(logging.DEBUG, logger="uvicorn.error")
+    request = make_request("M001", 10)
+    script = Script(200)
+    forwarder = forwarders(script)
+    deliver(forwarder, request, request)
+
+    assert len(script.calls) == 2
+    records = outcome_records(caplog)
+    assert [r.outcome for r in records] == ["delivered", "delivered"]
+    assert [r.chunk_id for r in records] == [request.chunk_id] * 2
+    assert forwarder.counters()["delivered"] == 2
