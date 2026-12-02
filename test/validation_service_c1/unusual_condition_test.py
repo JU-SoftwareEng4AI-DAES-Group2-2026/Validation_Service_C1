@@ -1,5 +1,6 @@
 """Tests for UnusualConditionDetector, using a small model fitted on synthetic data."""
 
+from collections.abc import Sequence
 from datetime import datetime
 
 import joblib
@@ -34,7 +35,7 @@ def detector(tmp_path_factory) -> UnusualConditionDetector:
     return UnusualConditionDetector(path)
 
 
-def row(mode: str, values: list[float | None], **extra) -> dict:
+def row(mode: str, values: Sequence[float | None], **extra) -> dict:
     return {
         "timestamp": datetime(2024, 1, 1),
         "machine_id": "M001",
