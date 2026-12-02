@@ -10,8 +10,8 @@ called for invalid chunks and that an M2 crash is reported properly.
 import pytest
 from fastapi.testclient import TestClient
 
-from validation_service_c1 import receive_chunks
-from validation_service_c1.receive_chunks import app
+from validation_service_c1 import server
+from validation_service_c1.server import app
 
 client = TestClient(app)
 
@@ -124,7 +124,7 @@ def m2_must_not_run(monkeypatch):
     def boom(df):
         raise AssertionError("M2 was called for an invalid chunk")
 
-    monkeypatch.setattr(receive_chunks, "detect_and_impute", boom)
+    monkeypatch.setattr(server, "detect_and_impute", boom)
 
 
 def test_bad_operating_mode_is_rejected_with_location(m2_must_not_run):
@@ -222,7 +222,7 @@ def test_m2_crash_returns_500_with_description(monkeypatch):
     def boom(df):
         raise RuntimeError("imputer exploded")
 
-    monkeypatch.setattr(receive_chunks, "detect_and_impute", boom)
+    monkeypatch.setattr(server, "detect_and_impute", boom)
     response = post([make_record(0)])
     detail = response.json()["detail"]
 
