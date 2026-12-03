@@ -21,7 +21,8 @@ async def lifespan(fastapi: FastAPI):
     async with httpx.AsyncClient(timeout=timeout) as client:
         fastapi.state.http_client = client
         fastapi.state.forwarder = None
-        c2_url = os.environ.get("C2_URL", "http://localhost:8001").strip()
+        # Unset or empty C2_URL turns forwarding off; there is no default C2 address.
+        c2_url = os.environ.get("C2_URL", "").strip()
         if c2_url:
             forwarder = C2Forwarder(client, c2_url)
             forwarder.start()
@@ -49,19 +50,9 @@ async def validation_error_handler(request: Request, exc: RequestValidationError
     problems = []
     for err in exc.errors():
         loc = err["loc"]
-        record_index = (
-            loc[2]
-            if len(loc) >= 3
-            and loc[:2] == ("body", "records")
-            and isinstance(loc[2], int)
-            else None
-        )
+        record_index = loc[2] if len(loc) >= 3 and loc[:2] == ("body", "records") and isinstance(loc[2], int) else None
         field = loc[-1] if loc and isinstance(loc[-1], str) else "body"
-        where = (
-            f"record {record_index}, field '{field}'"
-            if record_index is not None
-            else f"'{field}'"
-        )
+        where = f"record {record_index}, field '{field}'" if record_index is not None else f"'{field}'"
         problems.append(
             {
                 "record_index": record_index,
