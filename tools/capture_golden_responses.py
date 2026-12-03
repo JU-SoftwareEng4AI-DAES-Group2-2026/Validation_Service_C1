@@ -16,7 +16,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from validation_service_c1.receive_chunks import app
+from validation_service_c1.api import app
 
 DEFAULT_OUTPUT = (
     Path(__file__).resolve().parent.parent

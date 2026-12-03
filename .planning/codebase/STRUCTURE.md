@@ -92,7 +92,7 @@ last_mapped_at: 2026-11-30
 ## Key File Locations
 
 **Entry Points:**
-- `src/validation_service_c1/receive_chunks.py`: FastAPI `app`; ASGI entry for uvicorn.
+- `../../src/validation_service_c1/api.py`: FastAPI `app`; ASGI entry for uvicorn.
 - `tools/chunk_sender.py`: CLI replay client (`main` function, container ENTRYPOINT in `replay` target).
 - `tools/docker_smoke_test.py`: CI smoke test.
 
@@ -106,7 +106,7 @@ last_mapped_at: 2026-11-30
 - `.env` (optional, not present in repo): read by Compose for `C1_PORT`. Contents are never read or recorded here.
 
 **Core Logic:**
-- `src/validation_service_c1/receive_chunks.py`: HTTP layer and orchestration.
+- `../../src/validation_service_c1/api.py`: HTTP layer and orchestration.
 - `src/validation_service_c1/schema.py`: request validation.
 - `src/validation_service_c1/detect_and_impute.py`: M2 imputation.
 - `src/validation_service_c1/data_validation.py`: dataset reader and feature selection.

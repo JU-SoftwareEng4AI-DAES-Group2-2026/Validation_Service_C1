@@ -1,4 +1,4 @@
-"""Tests for the F1 chunk endpoint (receive_chunks.py).
+"""Tests for the F1 chunk endpoint (api.py).
 
 These are API-level tests: requests go through the real FastAPI app in-process.
 M2's imputation maths is covered by detect_and_impute_test.py, so the tests here
@@ -11,7 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from validation_service_c1 import service
-from validation_service_c1.receive_chunks import app
+from validation_service_c1.api import app
 
 client = TestClient(app)
 

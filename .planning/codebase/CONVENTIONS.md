@@ -10,18 +10,18 @@ last_mapped_at: 2026-11-30
 
 **Files:**
 - Source modules are lowercase snake_case under the package `src/validation_service_c1/`: `api.py`, `data_validation.py`, `detect_and_impute.py`, `receive_chunks.py`, `schema.py`.
-- `src/validation_service_c1/api.py` is an empty placeholder (0 lines). The FastAPI app actually lives in `src/validation_service_c1/receive_chunks.py`.
+- `src/validation_service_c1/api.py` is an empty placeholder (0 lines). The FastAPI app actually lives in `../../src/validation_service_c1/api.py`.
 - Tests use the `*_test.py` suffix in `test/validation_service_c1/` and `test/tools/` (e.g. `test/validation_service_c1/data_validation_test.py`), matching the `name-tests-test` pre-commit hook. One exception: `test/validation_service_c1/test_schemas.py` uses the `test_` prefix. New tests should use `*_test.py`.
 - Scripts live in `tools/` (`tools/chunk_sender.py`, `tools/docker_smoke_test.py`) and are not part of the installed package.
 
 **Functions:**
 - snake_case for all functions: `read_sensor_csv`, `select_ml_features`, `detect_and_impute`, `flag_missing`.
 - Private helpers and pydantic validators are prefixed with an underscore or are decorated validators: `_normalise_operating_mode` in `src/validation_service_c1/schema.py`; `validate_timestamp` and `normalize_measurement` in `src/validation_service_c1/data_validation.py`.
-- FastAPI route handlers are plain names: `receive_chunk`, `health`, `validation_error_handler` in `src/validation_service_c1/receive_chunks.py`.
+- FastAPI route handlers are plain names: `receive_chunk`, `health`, `validation_error_handler` in `../../src/validation_service_c1/api.py`.
 - Test functions use `test_` plus a descriptive phrase: `test_valid_chunk_returns_200_and_summary`, `test_impute_uses_median_of_same_machine_and_mode`.
 
 **Variables:**
-- snake_case. Module-level constants are UPPER_SNAKE_CASE: `SENSOR_DATA`, `MACHINE`, `MODE` in `src/validation_service_c1/detect_and_impute.py`; `ML_FEATURE_COLUMNS`, `METADATA_COLUMNS`, `EXCLUDED_FEATURE_COLUMNS` in `src/validation_service_c1/data_validation.py`; `CHUNK_SCHEMA` and `logger` in `src/validation_service_c1/receive_chunks.py`.
+- snake_case. Module-level constants are UPPER_SNAKE_CASE: `SENSOR_DATA`, `MACHINE`, `MODE` in `src/validation_service_c1/detect_and_impute.py`; `ML_FEATURE_COLUMNS`, `METADATA_COLUMNS`, `EXCLUDED_FEATURE_COLUMNS` in `src/validation_service_c1/data_validation.py`; `CHUNK_SCHEMA` and `logger` in `../../src/validation_service_c1/api.py`.
 - Dataframes are commonly named `df`, `data`, or `imputed`; the logging logger is `logger = logging.getLogger("uvicorn.error")`.
 
 **Types:**
@@ -44,7 +44,7 @@ last_mapped_at: 2026-11-30
 
 ## Import Organization
 
-**Order (observed in `src/validation_service_c1/receive_chunks.py` and `test/validation_service_c1/data_validation_test.py`):**
+**Order (observed in `../../src/validation_service_c1/api.py` and `test/validation_service_c1/data_validation_test.py`):**
 1. Standard library (`import logging`, `import csv`, `from datetime import datetime`, `from pathlib import Path`)
 2. Third-party (`import polars as pl`, `from fastapi import FastAPI, HTTPException`, `from pydantic import BaseModel`, `import pytest`)
 3. First-party / relative (`from .detect_and_impute import SENSOR_DATA, detect_and_impute`, `from .schema import SensorBatch` inside the package; `from validation_service_c1.receive_chunks import app` in tests)
@@ -58,14 +58,14 @@ last_mapped_at: 2026-11-30
 - Validation errors in ingestion code are raised as `ValueError` with a human-readable location, not dropped silently. CSV errors use the 1-based line number (`f"CSV line {reader.line_num}: ..."`); Parquet errors use the row number (`f"Parquet row {row_number}: ..."`). See `read_sensor_csv` and `read_sensor_parquet` in `src/validation_service_c1/data_validation.py`.
 - Chain original exceptions with `raise ... from exc` (for example `raise ValueError(...) from exc` in `SensorObservation` field validators).
 - Pydantic `field_validator(..., mode="before")` is used to normalise input (`_normalise_operating_mode` in `src/validation_service_c1/schema.py`; `normalize_measurement` in `src/validation_service_c1/data_validation.py`). Validators return the unchanged value for non-string input and let pydantic report the type error.
-- HTTP error mapping in `src/validation_service_c1/receive_chunks.py`:
+- HTTP error mapping in `../../src/validation_service_c1/api.py`:
   - 422: request fails the schema. A custom `RequestValidationError` handler (`validation_error_handler`) converts FastAPI errors into a `{"status": "rejected", "stage": "validation", ...}` body. The downstream imputation step is never called.
   - 500: any `Exception` from the imputation step is logged with `logger.exception("M2 imputation failed")` and re-raised as `HTTPException` with a structured `detail` dict (`"stage": "imputation (M2)"`).
 - Use `status.HTTP_*` constants from `fastapi` rather than bare integers in new code (`status.HTTP_422_UNPROCESSABLE_CONTENT`, `status.HTTP_500_INTERNAL_SERVER_ERROR`).
 
 ## Logging
 
-**Framework:** Standard library `logging`, obtained as `logging.getLogger("uvicorn.error")` so messages appear in the uvicorn error stream (`src/validation_service_c1/receive_chunks.py`).
+**Framework:** Standard library `logging`, obtained as `logging.getLogger("uvicorn.error")` so messages appear in the uvicorn error stream (`../../src/validation_service_c1/api.py`).
 
 **Patterns:**
 - Use `logger.exception(...)` inside `except` blocks to capture tracebacks for unexpected failures.
@@ -75,7 +75,7 @@ last_mapped_at: 2026-11-30
 ## Comments
 
 **When to Comment:**
-- Comments explain *why* a constraint exists, especially where a bug was avoided. Examples: the explicit `CHUNK_SCHEMA` comment in `src/validation_service_c1/receive_chunks.py` (prevents Polars inferring a Null dtype), the "Accept common spellings" note in `src/validation_service_c1/schema.py`, and the `# Explicit types also handle header-only files` comment in `src/validation_service_c1/data_validation.py`.
+- Comments explain *why* a constraint exists, especially where a bug was avoided. Examples: the explicit `CHUNK_SCHEMA` comment in `../../src/validation_service_c1/api.py` (prevents Polars inferring a Null dtype), the "Accept common spellings" note in `src/validation_service_c1/schema.py`, and the `# Explicit types also handle header-only files` comment in `src/validation_service_c1/data_validation.py`.
 - Field-level comments in `src/validation_service_c1/schema.py` describe each field's accepted format and example value (e.g. `# Example JSON value: "2012-01-14T00:00:00"`).
 
 **JSDoc/TSDoc (docstrings):**
@@ -111,7 +111,7 @@ last_mapped_at: 2026-11-30
 - `machine_id` must match `^M(00[1-9]|0[1-9][0-9]|[1-9][0-9]{2})$` (M001 to M999 without M000). Enforced in `SensorObservation`; `SensorRecord` only requires a non-empty string.
 - `operating_mode` values are the uppercase set `NORMAL`, `HIGH_LOAD`, `IDLE`, `OVERLOAD`. Common spellings are normalised before validation.
 - Measurements may be `None`; they are imputed later, not rejected. `NaN` is treated as missing; `inf` is rejected.
-- Use explicit Polars schemas when building frames from records (`CHUNK_SCHEMA` in `src/validation_service_c1/receive_chunks.py`; `runtime_schema` in `src/validation_service_c1/data_validation.py`) to avoid Null-dtype inference.
+- Use explicit Polars schemas when building frames from records (`CHUNK_SCHEMA` in `../../src/validation_service_c1/api.py`; `runtime_schema` in `src/validation_service_c1/data_validation.py`) to avoid Null-dtype inference.
 
 ## Dependency and Tooling Conventions
 

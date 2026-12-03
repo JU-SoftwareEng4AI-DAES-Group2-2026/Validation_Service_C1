@@ -53,7 +53,7 @@ Deployment wraps the API as a single container (`Dockerfile`, target `service`) 
 
 **HTTP / API layer:**
 - Purpose: Expose the service over HTTP, map validation failures to a readable 422, and map processing failures to 500.
-- Location: `src/validation_service_c1/receive_chunks.py`
+- Location: `../../src/validation_service_c1/api.py`
 - Contains: FastAPI `app`, route handlers (`receive_chunk`, `health`), `RequestValidationError` handler, `CHUNK_SCHEMA` (Polars dtypes used to build the frame).
 - Depends on: `schema.py` (`SensorBatch`), `detect_and_impute.py` (`SENSOR_DATA`, `detect_and_impute`), `fastapi`, `polars`, `uvicorn`.
 - Used by: uvicorn (runtime entrypoint), `tests` in `test/validation_service_c1/receive_chunks_test.py`, `tools/docker_smoke_test.py` (via HTTP).
@@ -131,18 +131,18 @@ Deployment wraps the API as a single container (`Dockerfile`, target `service`) 
 
 **`CHUNK_SCHEMA`:**
 - Purpose: Authoritative Polars dtypes for the chunk frame.
-- Examples: `src/validation_service_c1/receive_chunks.py`
+- Examples: `../../src/validation_service_c1/api.py`
 - Pattern: Explicit schema to avoid Null dtype inference.
 
 ## Entry Points
 
 **HTTP service (production and local):**
-- Location: `src/validation_service_c1/receive_chunks.py` (`app`)
+- Location: `../../src/validation_service_c1/api.py` (`app`)
 - Triggers: `uvicorn validation_service_c1.receive_chunks:app --app-dir src --port 3333` (local, per `src/validation_service_c1/README.md`); `uvicorn validation_service_c1.receive_chunks:app --host 0.0.0.0 --port 8000` (container CMD in `Dockerfile`).
 - Responsibilities: Serve `/v1/chunks`, `/health`, `/docs`, `/openapi.json`.
 
 **Direct module run:**
-- Location: `src/validation_service_c1/receive_chunks.py` (`if __name__ == "__main__"`) runs uvicorn on `127.0.0.1:3333`.
+- Location: `../../src/validation_service_c1/api.py` (`if __name__ == "__main__"`) runs uvicorn on `127.0.0.1:3333`.
 
 **Replay client:**
 - Location: `tools/chunk_sender.py` (`python tools/chunk_sender.py`; container `ENTRYPOINT`).

@@ -10,13 +10,13 @@ last_mapped_at: 2026-11-30
 
 **The service implements only JSON schema validation plus per-machine median imputation. Most required C1 ML capabilities are absent.**
 - Issue: `docs/requirements.md` (M1 to M5, F3 to F5, N3 to N8) and `Project_description.pdf` section 1.7.1 require validation, imputation, corruption detection, unusual-condition and drift detection, quality reports, forwarding to C2, a quality report GET and model information GET. Only imputation (M2) and schema checks exist. `README.md` acknowledges that C2 forwarding, model information, quality reports and the remaining ML capabilities are still to be implemented.
-- Files: `src/validation_service_c1/receive_chunks.py`, `src/validation_service_c1/detect_and_impute.py`, `docs/requirements.md`, `README.md`
+- Files: `../../src/validation_service_c1/api.py`, `src/validation_service_c1/detect_and_impute.py`, `docs/requirements.md`, `README.md`
 - Impact: The group-level pass criteria ("meaningful machine learning functionality", "model versioning", "monitoring capabilities") in the spec are not met. The "ML component" is a non-learned median fill, so no model exists to version, monitor or evaluate for accuracy.
 - Fix approach: Prioritise, in order: (1) range and plausibility checks and a quality-flag column (spike, frozen, missing) that can be scored against the `anomaly` / `anomaly_type` labels in the parquet (for evaluation only, never as features, per M6); (2) a `GET` quality report endpoint; (3) a `GET` model-info endpoint returning a version string; (4) a forwarding client to C2 with a fallback when C2 is down (N5).
 
 **No model versioning or traceability:**
 - Issue: The only version string is `version = "0.1.0"` in `pyproject.toml`. Nothing in the API reports a model version, and there is no changelog.
-- Files: `pyproject.toml`, `src/validation_service_c1/receive_chunks.py`
+- Files: `pyproject.toml`, `../../src/validation_service_c1/api.py`
 - Impact: Spec section 1.8.2 (explicit versions, documented changes, identify deployed version) is not satisfied. Sprint Review 2 explicitly asks for it.
 - Fix approach: Add a `MODEL_VERSION` constant returned by a model-info endpoint and included in every `/v1/chunks` response; add `CHANGELOG.md`.
 
@@ -54,13 +54,13 @@ last_mapped_at: 2026-11-30
 
 **No range, plausibility or duplicate checks:**
 - Issue: Any finite float is accepted. The parquet temperature ranges from about 26.5 to 1091.8, and rpm reaches about 3600.8, with no check against physical plausibility. The API also does not reject duplicate `(machine_id, timestamp)` pairs or check ordering within a chunk.
-- Files: `src/validation_service_c1/schema.py`, `src/validation_service_c1/receive_chunks.py`
+- Files: `src/validation_service_c1/schema.py`, `../../src/validation_service_c1/api.py`
 - Impact: Sensor spikes and corrupted values flow into downstream services unflagged. Duplicates inflate medians and counts.
 - Fix approach: Add per-sensor plausible ranges (derived from the training period only, to respect the test-set rule) and duplicate detection, returning them as flags.
 
 **Timezone handling is untested and probably fragile:**
-- Issue: `CHUNK_SCHEMA` in `src/validation_service_c1/receive_chunks.py` uses a naive `pl.Datetime`. `SensorRecord.timestamp` is a `datetime` with no normalisation. A timezone-aware value such as `"2014-01-14T00:00:00+02:00"` is likely to fail when the Polars DataFrame is built. That failure happens inside the `try` block and is reported as HTTP 500 "imputation (M2) failed", which misclassifies a client error. This is a likely outcome from reading the code, not verified by a test.
-- Files: `src/validation_service_c1/receive_chunks.py`, `src/validation_service_c1/schema.py`
+- Issue: `CHUNK_SCHEMA` in `../../src/validation_service_c1/api.py` uses a naive `pl.Datetime`. `SensorRecord.timestamp` is a `datetime` with no normalisation. A timezone-aware value such as `"2014-01-14T00:00:00+02:00"` is likely to fail when the Polars DataFrame is built. That failure happens inside the `try` block and is reported as HTTP 500 "imputation (M2) failed", which misclassifies a client error. This is a likely outcome from reading the code, not verified by a test.
+- Files: `../../src/validation_service_c1/api.py`, `src/validation_service_c1/schema.py`
 - Impact: A client error becomes a server error, and the 500 message is misleading.
 - Fix approach: Reject aware timestamps with a 422 in `SensorRecord`, or convert to UTC explicitly. Add a test in `test/validation_service_c1/receive_chunks_test.py`.
 
@@ -87,14 +87,14 @@ last_mapped_at: 2026-11-30
 ## API Security and Robustness
 
 **No authentication, rate limiting or request size limit:**
-- Issue: `POST /v1/chunks` in `src/validation_service_c1/receive_chunks.py` has no authentication. `SensorBatch.records` in `src/validation_service_c1/schema.py` has `min_length=1` and no maximum. The Azure Web App (`main.tf`, `azurerm_linux_web_app.c1_api`) is publicly reachable over HTTPS.
-- Files: `src/validation_service_c1/receive_chunks.py`, `src/validation_service_c1/schema.py`, `main.tf`
+- Issue: `POST /v1/chunks` in `../../src/validation_service_c1/api.py` has no authentication. `SensorBatch.records` in `src/validation_service_c1/schema.py` has `min_length=1` and no maximum. The Azure Web App (`main.tf`, `azurerm_linux_web_app.c1_api`) is publicly reachable over HTTPS.
+- Files: `../../src/validation_service_c1/api.py`, `src/validation_service_c1/schema.py`, `main.tf`
 - Impact: Anyone who can reach the host can post arbitrarily large chunks (memory exhaustion in Polars and in the JSON response, since the response echoes all records) or flood the endpoint.
 - Fix approach: Add `max_length` on `records` and a body-size limit at the proxy; add an API key or Azure auth; cap response size or return summaries only.
 
 **Internal exception text returned to clients:**
 - Issue: On imputation failure, `receive_chunk` returns `f"{type(exc).__name__}: {exc}"` in the 500 body.
-- Files: `src/validation_service_c1/receive_chunks.py`
+- Files: `../../src/validation_service_c1/api.py`
 - Impact: Leaks implementation details (library versions, internal messages) to untrusted callers.
 - Fix approach: Log the detail server-side (already done with `logger.exception`) and return a generic message with a correlation id.
 
@@ -106,7 +106,7 @@ last_mapped_at: 2026-11-30
 
 **Inconsistent ports and bind addresses:**
 - Issue: The local `__main__` block in `receive_chunks.py` binds `127.0.0.1:3333`. The Dockerfile binds `0.0.0.0:8000`. `tools/chunk_sender.py` defaults to `localhost:3333`. `README.md` explains the Windows reserved-range reason for 3333.
-- Files: `src/validation_service_c1/receive_chunks.py`, `Dockerfile`, `tools/chunk_sender.py`, `README.md`
+- Files: `../../src/validation_service_c1/api.py`, `Dockerfile`, `tools/chunk_sender.py`, `README.md`
 - Impact: Easy to misconfigure. Running the sender without `--url` against the container silently fails.
 - Fix approach: Read the port from an environment variable with one default, and use it in all three places.
 
@@ -191,8 +191,8 @@ last_mapped_at: 2026-11-30
 ## Monitoring and Observability
 
 **Only a liveness endpoint exists:**
-- Issue: `GET /health` in `src/validation_service_c1/receive_chunks.py` returns a static `{"status": "ok"}`. There are no metrics (request counts, latency, 422 and 500 rates, null rates per sensor), no structured logs, and no data-quality or drift signals.
-- Files: `src/validation_service_c1/receive_chunks.py`
+- Issue: `GET /health` in `../../src/validation_service_c1/api.py` returns a static `{"status": "ok"}`. There are no metrics (request counts, latency, 422 and 500 rates, null rates per sensor), no structured logs, and no data-quality or drift signals.
+- Files: `../../src/validation_service_c1/api.py`
 - Impact: Spec 1.8.5 (service health, model behaviour, prediction quality, data quality, concept drift) is not met. Imputation-rate spikes or upstream outages would go unnoticed.
 - Fix approach: Expose a Prometheus-style `/metrics` endpoint or structured logs with per-chunk `imputed_per_sensor` and `still_null` counts, and document a drift strategy using `concept_drift_active` as an evaluation-only label.
 
@@ -200,7 +200,7 @@ last_mapped_at: 2026-11-30
 
 **Code comments use requirement IDs and internal labels without definitions:**
 - Issue: `receive_chunks.py` refers to "F1", "M2" and "FAILURE 1/2"; `schema.py` refers to "the issue's exact spelling". Neither term is defined in code or in `README.md`.
-- Files: `src/validation_service_c1/receive_chunks.py`, `src/validation_service_c1/schema.py`
+- Files: `../../src/validation_service_c1/api.py`, `src/validation_service_c1/schema.py`
 - Impact: New contributors cannot map labels to the requirement table in `docs/requirements.md`.
 - Fix approach: Link each label to its entry in `docs/requirements.md`, or replace it with descriptive names.
 
@@ -212,7 +212,7 @@ last_mapped_at: 2026-11-30
 
 **README and CI describe the same flow differently:**
 - Issue: `README.md` says the processing path is "JSON input validation followed by missing-value detection and imputation", and `docs/docker.md` says the replay "does not train a model". Both are accurate, but `receive_chunks.py` names the imputation step "M2" in messages returned to clients (for example "imputation (M2)" in the 500 body). Other teams will see that internal label in API responses.
-- Files: `src/validation_service_c1/receive_chunks.py`, `README.md`, `docs/docker.md`
+- Files: `../../src/validation_service_c1/api.py`, `README.md`, `docs/docker.md`
 - Impact: Internal naming leaks into the public contract.
 - Fix approach: Use plain stage names in responses ("imputation") and keep codes in docs only.
 

@@ -31,7 +31,7 @@ last_mapped_at: 2026-11-30
 ## Frameworks
 
 **Core:**
-- FastAPI (`fastapi[standard]>=0.165.0`, locked 0.165.0) - HTTP API in `src/validation_service_c1/receive_chunks.py`; app title "F1 - Chunk Validation Service", exposes `/health`, `/v1/chunks`, `/docs`, `/openapi.json`
+- FastAPI (`fastapi[standard]>=0.165.0`, locked 0.165.0) - HTTP API in `../../src/validation_service_c1/api.py`; app title "F1 - Chunk Validation Service", exposes `/health`, `/v1/chunks`, `/docs`, `/openapi.json`
 - Uvicorn (`uvicorn>=0.54.0`, locked 0.54.0) - ASGI server; started by the container `CMD` in `Dockerfile` on port 8000
 - Pydantic v2 (`pydantic>=2.14.3`, locked 2.14.4) - request schemas in `src/validation_service_c1/schema.py` (`SensorRecord`, `SensorBatch`, `extra="forbid"`)
 

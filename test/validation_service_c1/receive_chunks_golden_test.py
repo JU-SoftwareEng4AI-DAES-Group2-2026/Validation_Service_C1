@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from validation_service_c1.receive_chunks import app
+from validation_service_c1.api import app
 
 FIXTURE = Path(__file__).resolve().parent / "golden" / "chunk_responses.json"
 GOLDEN = json.loads(FIXTURE.read_text(encoding="utf-8"))

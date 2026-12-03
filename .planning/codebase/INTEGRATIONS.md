@@ -41,7 +41,7 @@ last_mapped_at: 2026-11-30
 ## Authentication & Identity
 
 **Auth Provider:**
-- None for the API. Endpoints in `src/validation_service_c1/receive_chunks.py` are unauthenticated.
+- None for the API. Endpoints in `../../src/validation_service_c1/api.py` are unauthenticated.
 - Azure: the web app has a SystemAssigned managed identity (`identity` block in `main.tf`), but no role assignment is active (the `acr_pull_ca` role assignment is commented out).
 - GitHub Actions uses `GITHUB_TOKEN` implicitly and the `CONTAINER_REGISTRY_TOKEN` secret for GHCR login.
 
@@ -51,7 +51,7 @@ last_mapped_at: 2026-11-30
 - None. Application Insights resource is defined only as a commented block in `main.tf`.
 
 **Logs:**
-- Python `logging` with logger `uvicorn.error` (`logger = logging.getLogger("uvicorn.error")` in `src/validation_service_c1/receive_chunks.py`), written to stdout/stderr and collected by `docker compose logs` or App Service.
+- Python `logging` with logger `uvicorn.error` (`logger = logging.getLogger("uvicorn.error")` in `../../src/validation_service_c1/api.py`), written to stdout/stderr and collected by `docker compose logs` or App Service.
 
 **Health:**
 - `GET /health` returns `{"status": "ok"}`; used by the Dockerfile `HEALTHCHECK`, Compose `--wait`, and Azure `health_check_path`.
