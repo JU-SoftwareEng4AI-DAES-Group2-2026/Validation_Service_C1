@@ -102,9 +102,7 @@ def make_chunks(df: pl.DataFrame, chunk_hours: int = 24) -> list[list[list[dict]
 def post_chunk(url: str, records: list[dict]) -> str:
     """POST one chunk and return a short status string; never raises on HTTP/network errors."""
     body = json.dumps({"records": records}).encode()
-    request = urllib.request.Request(
-        url, data=body, method="POST", headers={"Content-Type": "application/json"}
-    )
+    request = urllib.request.Request(url, data=body, method="POST", headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(request, timeout=10) as response:
             return str(response.status)
