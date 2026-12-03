@@ -1,13 +1,15 @@
 import logging
+import os
 from contextlib import asynccontextmanager
 
 import httpx
-import polars as pl
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from .detect_and_impute import SENSOR_DATA, detect_and_impute
+from validation_service_c1 import chunk_service
+from validation_service_c1.c2_forwarder import C2Forwarder
+
 from .schema import SensorBatch
 
 logger = logging.getLogger("uvicorn.error")
@@ -15,21 +17,26 @@ logger = logging.getLogger("uvicorn.error")
 
 @asynccontextmanager
 async def lifespan(fastapi: FastAPI):
-    async with httpx.AsyncClient(timeout=10.0) as client:
+    timeout = httpx.Timeout(10.0, connect=3.0)
+    async with httpx.AsyncClient(timeout=timeout) as client:
         fastapi.state.http_client = client
-        yield
+        fastapi.state.forwarder = None
+        c2_url = os.environ.get("C2_URL", "http://localhost:8001").strip()
+        if c2_url:
+            forwarder = C2Forwarder(client, c2_url)
+            forwarder.start()
+            fastapi.state.forwarder = forwarder
+        else:
+            logger.info("C2_URL is not set; forwarding to C2 is disabled")
+        try:
+            yield
+        finally:
+            # Stop the worker before the client closes.
+            if fastapi.state.forwarder is not None:
+                await fastapi.state.forwarder.stop()
 
 
 app = FastAPI(title="F1 - Chunk Validation Service", lifespan=lifespan)
-
-# Explicit schema so a sensor that is entirely null in a chunk still becomes
-# Float64 (otherwise Polars infers a Null dtype and the median step breaks).
-CHUNK_SCHEMA = {
-    "timestamp": pl.Datetime,
-    "machine_id": pl.String,
-    "operating_mode": pl.String,
-    **{sensor: pl.Float64 for sensor in SENSOR_DATA},
-}
 
 
 @app.exception_handler(RequestValidationError)
@@ -69,54 +76,21 @@ async def validation_error_handler(request: Request, exc: RequestValidationError
         content={
             "status": "rejected",
             "stage": "validation",
-            "message": f"Chunk rejected: {len(problems)} validation error(s). "
-            "Nothing was passed to M2.",
+            "message": f"Chunk rejected: {len(problems)} validation error(s). Nothing was passed to M2.",
             "errors": problems,
         },
     )
 
 
 @app.post("/v1/chunks")
-def receive_chunk(batch: SensorBatch) -> dict:
+async def receive_chunk(batch: SensorBatch, request: Request) -> dict:
     """F1: accept a chunk, validate it, pass it to M2 to impute missing values.
 
     1. FastAPI validates the body against SensorBatch (failure -> 422 above).
     2. The valid chunk goes to M2 (failure -> 500 below).
     3. On success, returns a summary plus the imputed records.
     """
-    try:
-        rows = [record.model_dump() for record in batch.records]
-        df = pl.DataFrame(rows, schema=CHUNK_SCHEMA)
-        imputed = detect_and_impute(df)  # M2
-    except Exception as exc:
-        # FAILURE 2 (500): the data was valid, but processing it crashed.
-        logger.exception("M2 imputation failed")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail={
-                "status": "failed",
-                "stage": "imputation (M2)",
-                "message": "Chunk was valid, but imputing missing values failed.",
-                "error": f"{type(exc).__name__}: {exc}",
-            },
-        )
-
-    # SUCCESS: validated and imputed.
-    still_null = imputed.select(SENSOR_DATA).null_count().row(0, named=True)
-    return {
-        "status": "success",
-        "message": f"Chunk validated and imputed: {len(batch.records)} record(s).",
-        "accepted": len(batch.records),
-        "machines": sorted({r.machine_id for r in batch.records}),
-        # Number of values M2 filled in per sensor (sum of the *_imputed flags).
-        "imputed_per_sensor": {
-            sensor: int(imputed[f"{sensor}_imputed"].sum()) - still_null[sensor]
-            for sensor in SENSOR_DATA
-        },
-        # Gaps M2 could not fill (machine had no readings for that sensor in this chunk).
-        "still_null": still_null,
-        "records": imputed.to_dicts(),
-    }
+    return chunk_service.receive_chunk(batch, request)
 
 
 @app.get("/health")
