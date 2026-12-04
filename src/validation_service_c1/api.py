@@ -89,7 +89,7 @@ async def health() -> dict:
     return {"status": "ok"}
 
 
-@app.get("v1/model")
+@app.get("/v1/model")
 async def get_deployed_model() -> dict:
     raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail="Not implemented yet")
 

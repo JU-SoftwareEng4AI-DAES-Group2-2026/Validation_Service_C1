@@ -1,4 +1,42 @@
-"""Pydantic v2 models for the C1 → C2 drift-annotated chunk payload (schema 1.0)."""
+"""Pydantic v2 models for the C1 → C2 chunk payload (schema 1.0).
+
+What one POST to C2 contains
+----------------------------
+C1 sends ``POST {C2_URL}/api/v1/data`` with a JSON body that is exactly one
+``DriftChunk``: the cleaned readings of **one machine** taken from one chunk
+that C1 accepted on ``/v1/chunks``. If an ingested chunk holds several
+machines, C1 sends one POST per machine.
+
+Top level (one per POST):
+
+- ``schema_version``: always ``"1.0"``.
+- ``chunk_id``: ``"{machine_id}-{first timestamp}"``, e.g.
+  ``"M006-2013-09-02T14:00:00Z"``. Stable, so C2 can drop a POST it already
+  received when C1 retries.
+- ``machine_id``: ``"M001"`` to ``"M020"``.
+- ``model_version``: the C1 model that set ``unusual_operating_condition``,
+  e.g. ``"c1-unusual-condition"``.
+- ``data_drift``: chunk-level drift summary: ``detected``, the drifting
+  ``sensors`` (empty when none) and ``since`` (UTC or null).
+- ``readings``: at least one reading, unique timestamps, ascending.
+
+Each reading (one hour of the machine):
+
+- ``timestamp``: UTC, serialised as ``2013-09-02T14:00:00Z``.
+- ``operating_mode``: ``NORMAL``, ``HIGH_LOAD``, ``IDLE`` or ``OVERLOAD``.
+- ``temperature``, ``vibration``, ``pressure``, ``rpm``, ``power``: cleaned
+  values, always finite numbers, never null (missing or corrupt values are
+  already imputed).
+- ``unusual_operating_condition``: ``true`` if C1 judged the reading an
+  anomaly, ``false`` if not, ``null`` exactly when ``quality_flags`` is not
+  empty (C1 does not judge a reading it had to repair).
+- ``quality_flags``: one entry per repaired sensor problem (``sensor``,
+  ``issue``, ``action``, ``original_value``); empty for a clean reading.
+
+Training labels (``anomaly``, ``anomaly_type``, ``concept_drift_active``) are
+never sent (M6). A reading whose sensor could not be filled at all is left
+out, and a machine with no readings left gets no POST.
+"""
 
 import logging
 import math
@@ -26,19 +64,18 @@ QualityAction = Literal["imputed", "kept"]
 # M001 to M020 only.
 MachineId = Annotated[str, Field(pattern=r"^M0(0[1-9]|1[0-9]|20)$")]
 
-# no_drift, outlier, or drift_1, drift_2, ... (new ids are added by retraining).
-ConceptDrift = Annotated[str, Field(pattern=r"^(no_drift|outlier|drift_[1-9][0-9]*)$")]
-
 # Cleaned sensor value: a finite number, never null.
 SensorValue = Annotated[float, Field(allow_inf_nan=False)]
 
 logger = logging.getLogger("uvicorn.error")
 
 SCHEMA_VERSION: Literal["1.0"] = "1.0"
-DEFAULT_MODEL_VERSION = "drift-classifier-v1"
-# Used only when the frame has no concept_drift column (no classifier ran):
+DEFAULT_MODEL_VERSION = "c1-unusual-condition"
+# Column the anomaly model writes into the imputed frame (bool per row).
+UNUSUAL_CONDITION = "unusual_operating_condition"
+# Used only when the frame has no UNUSUAL_CONDITION column (no model ran):
 # clean readings get this, readings with quality flags get null.
-PLACEHOLDER_CONCEPT_DRIFT = "no_drift"
+PLACEHOLDER_UNUSUAL_CONDITION = False
 
 
 def _as_utc(ts: datetime) -> datetime:
@@ -98,8 +135,10 @@ class Reading(StrictModel):
     pressure: SensorValue
     rpm: SensorValue
     power: SensorValue
-    # null means the row was skipped because of a quality problem.
-    concept_drift: ConceptDrift | None
+    # true = anomaly, false = normal, null = not judged because the reading
+    # has quality flags. Required on the wire (null must be sent explicitly).
+    # Strict: "yes", 1 or "true" are not coerced to a bool.
+    unusual_operating_condition: Annotated[bool | None, Field(strict=True)]
     quality_flags: list[QualityFlag] = Field(default_factory=list)
 
     _check_utc = field_validator("timestamp")(_require_utc)
@@ -115,6 +154,14 @@ class Reading(StrictModel):
         if len(seen) != len(flags):
             raise ValueError("duplicate quality flag for the same sensor and issue")
         return flags
+
+    @model_validator(mode="after")
+    def _null_condition_iff_flagged(self) -> "Reading":
+        if self.quality_flags and self.unusual_operating_condition is not None:
+            raise ValueError("unusual_operating_condition must be null when quality_flags is not empty")
+        if not self.quality_flags and self.unusual_operating_condition is None:
+            raise ValueError("unusual_operating_condition must be true or false when quality_flags is empty")
+        return self
 
 
 class DataDrift(StrictModel):
@@ -144,13 +191,13 @@ class DataDrift(StrictModel):
 
 
 class DriftChunk(StrictModel):
-    """One chunk of cleaned, drift-annotated readings for one machine."""
+    """The body of one POST to C2: cleaned readings of one machine (see module docstring)."""
 
     schema_version: Literal["1.0"]
     # "{machine_id}-{first timestamp}", e.g. "M006-2013-09-02T14:00:00Z"
     chunk_id: str
     machine_id: MachineId
-    # e.g. "drift-classifier-v1"
+    # e.g. "c1-unusual-condition"
     model_version: Annotated[str, Field(min_length=1)]
     data_drift: DataDrift
     readings: Annotated[list[Reading], Field(min_length=1)]
@@ -167,13 +214,16 @@ class DriftChunk(StrictModel):
         return self
 
 
-def _reading(row: dict, has_concept_drift: bool) -> Reading:
+def _reading(row: dict, has_condition: bool) -> Reading:
     """Map one imputed row to a Reading, column by column (labels never pass, M6)."""
     flags = [QualityFlag.model_validate(flag) for flag in row["quality_flags"]]
-    if has_concept_drift:
-        concept_drift = row["concept_drift"]
+    # A flagged reading is never judged, whatever the model wrote for it.
+    if flags:
+        unusual = None
+    elif has_condition:
+        unusual = row[UNUSUAL_CONDITION]
     else:
-        concept_drift = None if flags else PLACEHOLDER_CONCEPT_DRIFT
+        unusual = PLACEHOLDER_UNUSUAL_CONDITION
     return Reading(
         timestamp=_as_utc(row["timestamp"]),
         operating_mode=row["operating_mode"],
@@ -182,7 +232,7 @@ def _reading(row: dict, has_concept_drift: bool) -> Reading:
         pressure=row["pressure"],
         rpm=row["rpm"],
         power=row["power"],
-        concept_drift=concept_drift,
+        unusual_operating_condition=unusual,
         quality_flags=flags,
     )
 
@@ -197,8 +247,9 @@ def build_c2_requests(
     Args:
         imputed: Output of ``detect_and_impute`` or ``detect_remove_and_impute``:
             the sensor columns, ``timestamp``, ``operating_mode`` and the
-            ``quality_flags`` list column. An optional ``concept_drift`` column
-            (from the drift classifier) is used when present. Not modified.
+            ``quality_flags`` list column. An optional
+            ``unusual_operating_condition`` bool column (from the anomaly
+            model) is used for unflagged rows when present. Not modified.
         model_version: Value for ``model_version`` in every chunk.
         data_drift: Optional drift summary per machine_id; machines not listed
             get ``detected: false`` with no sensors.
@@ -221,7 +272,7 @@ def build_c2_requests(
     if imputed.height == 0:
         return []
 
-    has_concept_drift = "concept_drift" in imputed.columns
+    has_condition = UNUSUAL_CONDITION in imputed.columns
     drift_by_machine = data_drift or {}
     chunks: list[DriftChunk] = []
     ordered = imputed.sort(MACHINE, "timestamp", maintain_order=True)
@@ -242,7 +293,7 @@ def build_c2_requests(
                     still_null,
                 )
                 continue
-            readings.append(_reading(row, has_concept_drift))
+            readings.append(_reading(row, has_condition))
         if not readings:
             continue
         chunks.append(

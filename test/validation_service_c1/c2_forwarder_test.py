@@ -34,13 +34,13 @@ def make_chunk(machine_id="M006", hour=14):
         pressure=96.4,
         rpm=1652.3,
         power=224.1,
-        concept_drift="no_drift",
+        unusual_operating_condition=False,
     )
     return DriftChunk(
         schema_version="1.0",
         chunk_id=f"{machine_id}-2013-09-02T{hour:02d}:00:00Z",
         machine_id=machine_id,
-        model_version="drift-classifier-v1",
+        model_version="c1-unusual-condition",
         data_drift=DataDrift(detected=False),
         readings=[reading],
     )
@@ -321,8 +321,9 @@ def test_unexpected_error_gives_up_one_chunk_and_the_worker_keeps_running(caplog
 # --------------------------------------------------------------------------
 def test_submit_before_start_raises():
     forwarder, _ = make_forwarder(lambda request: httpx.Response(200))
+    tmp_chunk = make_chunk()
     with pytest.raises(RuntimeError, match="before start"):
-        forwarder.submit(make_chunk())
+        forwarder.submit(tmp_chunk)
 
 
 def test_full_queue_drops_the_new_chunk_and_never_blocks(caplog):

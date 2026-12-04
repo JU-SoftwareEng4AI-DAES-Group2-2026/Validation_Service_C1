@@ -14,7 +14,7 @@ import pytest
 from pydantic import ValidationError
 
 from validation_service_c1.c2_schema import (
-    PLACEHOLDER_CONCEPT_DRIFT,
+    PLACEHOLDER_UNUSUAL_CONDITION,
     DataDrift,
     DriftChunk,
     QualityFlag,
@@ -57,7 +57,7 @@ def make_reading(hour=0, **overrides):
         "pressure": 96.4,
         "rpm": 1652.3,
         "power": 224.1,
-        "concept_drift": "no_drift",
+        "unusual_operating_condition": False,
     }
     fields.update(overrides)
     return Reading.model_validate(fields)
@@ -88,7 +88,7 @@ def test_constants_and_default_data_drift():
     (chunk,) = build_c2_requests(imputed_frame([make_row(0)]))
 
     assert chunk.schema_version == "1.0"
-    assert chunk.model_version == "drift-classifier-v1"
+    assert chunk.model_version == "c1-unusual-condition"
     assert chunk.data_drift == DataDrift(detected=False, sensors=[], since=None)
 
 
@@ -106,7 +106,7 @@ def test_wire_json_matches_the_agreed_shape():
         "pressure",
         "rpm",
         "power",
-        "concept_drift",
+        "unusual_operating_condition",
         "quality_flags",
     }
     assert reading["timestamp"] == "2013-09-02T14:00:00Z"
@@ -144,12 +144,13 @@ def test_input_frame_is_not_modified():
 
 
 def test_machine_outside_the_fleet_is_rejected():
+    tmp = imputed_frame([make_row(0, machine_id="M021")])
     with pytest.raises(ValidationError):
-        build_c2_requests(imputed_frame([make_row(0, machine_id="M021")]))
+        build_c2_requests(tmp)
 
 
 # --------------------------------------------------------------------------
-# build_c2_requests: quality flags and concept_drift
+# build_c2_requests: quality flags and unusual_operating_condition
 # --------------------------------------------------------------------------
 def test_imputed_value_is_flagged_and_sent_as_the_median():
     rows = [make_row(0), make_row(1, power=None), make_row(2)]
@@ -166,7 +167,8 @@ def test_clean_reading_gets_placeholder_and_flagged_reading_gets_null():
     rows = [make_row(0), make_row(1, power=None), make_row(2)]
     (chunk,) = build_c2_requests(imputed_frame(rows))
 
-    assert [r.concept_drift for r in chunk.readings] == [PLACEHOLDER_CONCEPT_DRIFT, None, PLACEHOLDER_CONCEPT_DRIFT]
+    placeholder = PLACEHOLDER_UNUSUAL_CONDITION
+    assert [r.unusual_operating_condition for r in chunk.readings] == [placeholder, None, placeholder]
     assert chunk.readings[0].quality_flags == []
 
 
@@ -181,10 +183,17 @@ def test_spike_is_flagged_with_the_removed_original_value():
     ]
 
 
-def test_concept_drift_column_is_used_when_present():
-    frame = imputed_frame([make_row(0), make_row(1)]).with_columns(concept_drift=pl.Series(["drift_1", "outlier"]))
+def test_unusual_condition_column_is_used_when_present():
+    frame = imputed_frame([make_row(0), make_row(1)]).with_columns(unusual_operating_condition=pl.Series([True, False]))
     (chunk,) = build_c2_requests(frame)
-    assert [r.concept_drift for r in chunk.readings] == ["drift_1", "outlier"]
+    assert [r.unusual_operating_condition for r in chunk.readings] == [True, False]
+
+
+def test_flagged_reading_is_null_even_if_the_model_judged_it():
+    rows = [make_row(0), make_row(1, power=None), make_row(2)]
+    frame = imputed_frame(rows).with_columns(unusual_operating_condition=pl.Series([True, True, False]))
+    (chunk,) = build_c2_requests(frame)
+    assert [r.unusual_operating_condition for r in chunk.readings] == [True, None, False]
 
 
 def test_data_drift_is_taken_per_machine():
@@ -224,6 +233,7 @@ def test_skip_log_contains_no_sensor_values(caplog):
 # Models
 # --------------------------------------------------------------------------
 def test_chunk_id_must_match_machine_and_first_timestamp():
+    tmp_reading = make_reading(0)
     with pytest.raises(ValidationError, match="chunk_id must be"):
         DriftChunk(
             schema_version="1.0",
@@ -231,11 +241,13 @@ def test_chunk_id_must_match_machine_and_first_timestamp():
             machine_id="M006",
             model_version="v1",
             data_drift=DataDrift(detected=False),
-            readings=[make_reading(0)],
+            readings=[tmp_reading],
         )
 
 
 def test_readings_must_be_unique_and_ascending():
+    tmp_reading0 = make_reading(0)
+    tmp_reading1 = make_reading(1)
     with pytest.raises(ValidationError, match="ascending"):
         DriftChunk(
             schema_version="1.0",
@@ -243,7 +255,7 @@ def test_readings_must_be_unique_and_ascending():
             machine_id="M006",
             model_version="v1",
             data_drift=DataDrift(detected=False),
-            readings=[make_reading(1), make_reading(0)],
+            readings=[tmp_reading1, tmp_reading0],
         )
 
 
@@ -259,10 +271,39 @@ def test_reading_rejects_non_finite_sensor_values(value):
         make_reading(temperature=value)
 
 
-@pytest.mark.parametrize("value", ["drift_0", "drift", "unknown", "DRIFT_1"])
-def test_reading_rejects_unknown_concept_drift(value):
+@pytest.mark.parametrize("value", ["yes", "true", 1, 0, 0.5])
+def test_reading_rejects_non_bool_unusual_condition(value):
     with pytest.raises(ValidationError):
-        make_reading(concept_drift=value)
+        make_reading(unusual_operating_condition=value)
+
+
+def test_unflagged_reading_must_not_have_null_unusual_condition():
+    with pytest.raises(ValidationError, match="must be true or false"):
+        make_reading(unusual_operating_condition=None)
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_flagged_reading_must_have_null_unusual_condition(value):
+    flag = QualityFlag(sensor="rpm", issue="missing_value", action="imputed", original_value=None)
+    with pytest.raises(ValidationError, match="must be null"):
+        make_reading(quality_flags=[flag], unusual_operating_condition=value)
+
+
+def test_unusual_condition_is_required():
+    fields = make_reading().model_dump()
+    del fields["unusual_operating_condition"]
+    with pytest.raises(ValidationError):
+        Reading.model_validate(fields)
+
+
+def test_flagged_reading_serialises_null_unusual_condition():
+    flag = QualityFlag(sensor="temperature", issue="missing_value", action="imputed", original_value=None)
+    reading = make_reading(quality_flags=[flag], unusual_operating_condition=None)
+    wire = json.loads(reading.model_dump_json())
+    assert wire["unusual_operating_condition"] is None
+    assert wire["quality_flags"] == [
+        {"sensor": "temperature", "issue": "missing_value", "action": "imputed", "original_value": None}
+    ]
 
 
 def test_reading_rejects_extra_fields():
@@ -273,7 +314,7 @@ def test_reading_rejects_extra_fields():
 def test_reading_rejects_duplicate_flags():
     flag = QualityFlag(sensor="rpm", issue="missing_value", action="imputed", original_value=None)
     with pytest.raises(ValidationError, match="duplicate"):
-        make_reading(quality_flags=[flag, flag])
+        make_reading(quality_flags=[flag, flag], unusual_operating_condition=None)
 
 
 @pytest.mark.parametrize(
