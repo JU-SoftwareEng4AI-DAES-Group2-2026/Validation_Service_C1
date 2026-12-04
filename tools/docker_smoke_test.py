@@ -48,11 +48,7 @@ def check(base_url: str) -> None:
     assert code == 200 and body["status"] == "success", (code, body)
     assert body["accepted"] == 3 and body["machines"] == ["M001", "M002"], body
     assert body["imputed_per_sensor"]["temperature"] == 1, body
-    imputed = next(
-        row
-        for row in body["records"]
-        if row["machine_id"] == "M001" and row["temperature_imputed"]
-    )
+    imputed = next(row for row in body["records"] if row["machine_id"] == "M001" and row["temperature_imputed"])
     assert imputed["temperature"] == 70.0, body
     assert body["still_null"]["temperature"] == 0, body
 
@@ -62,9 +58,7 @@ def check(base_url: str) -> None:
     assert body["errors"][0]["field"] == "operating_mode", body
     code, body = request(base_url, "/v1/chunks", {"records": []})
     assert code == 422 and body["status"] == "rejected", (code, body)
-    print(
-        "PASS: health, multiple machines, missing-value imputation and invalid-input rejection"
-    )
+    print("PASS: health, multiple machines, missing-value imputation and invalid-input rejection")
 
 
 if __name__ == "__main__":
