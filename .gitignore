@@ -60,3 +60,8 @@ terraform.rc
 publish-profile.xml
 predictive_maintenance_data(in).csv
 modeling/.ipynb_checkpoints/modeling-checkpoint.ipynb
+
+# Local MLflow registry (uv run mlflow server ...)
+mlflow.db
+mlartifacts/
+mlruns/

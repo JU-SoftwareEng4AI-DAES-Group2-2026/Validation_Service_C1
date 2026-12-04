@@ -1,4 +1,5 @@
 import logging
+from contextlib import asynccontextmanager
 
 import polars as pl
 from fastapi import FastAPI, HTTPException, Request, status
@@ -6,11 +7,20 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from .detect_and_impute import SENSOR_DATA, detect_and_impute
+from .model_registry import load_model
 from .schema import SensorBatch
 
 logger = logging.getLogger("uvicorn.error")
 
-app = FastAPI(title="F1 - Chunk Validation Service")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Load the unusual-condition model once at startup (N3), not per request."""
+    app.state.model = load_model()
+    yield
+
+
+app = FastAPI(title="F1 - Chunk Validation Service", lifespan=lifespan)
 
 # Explicit schema so a sensor that is entirely null in a chunk still becomes
 # Float64 (otherwise Polars infers a Null dtype and the median step breaks).
@@ -109,9 +119,26 @@ def receive_chunk(batch: SensorBatch) -> dict:
     }
 
 
+@app.get("/v1/model")
+def model_info(request: Request) -> dict:
+    """F5: name, version, alias and type of the loaded unusual-condition model."""
+    model = getattr(request.app.state, "model", None)
+    if model is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "status": "unavailable",
+                "message": "No unusual-condition model is loaded.",
+            },
+        )
+    return model.info()
+
+
 @app.get("/health")
-def health() -> dict:
-    return {"status": "ok"}
+def health(request: Request) -> dict:
+    """Liveness, plus where the model came from: registry, fallback or none (N4)."""
+    model = getattr(request.app.state, "model", None)
+    return {"status": "ok", "model_source": model.source if model else "none"}
 
 
 if __name__ == "__main__":
