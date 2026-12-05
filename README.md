@@ -58,6 +58,19 @@ flowchart TB
     External -- GET requests --> C1
     C1 -- POST cleaned data --> DOWN
     C1 -. deployed by .- CICD
+
+    %% Colours of the original architecture diagram
+    classDef box fill:#ffffff,stroke:#222222,color:#111111
+    classDef outside fill:#e6e6e6,stroke:#555555,color:#111111
+    class CSV,Split,Replay,FE,CorrOff,Train,Registry,FinalTest,API,Val,Missing,Corr,Unusual,Log,C2Client,Monitor,Meta,Report,DB,Drift,Repo,GHA,GHCR,Deploy box
+    class External,C2,C3 outside
+    style DS fill:#e3efff,stroke:#5b9bf0,color:#111111
+    style OT fill:#f6dcfa,stroke:#d27fe6,color:#111111
+    style C1 fill:#c9f5c9,stroke:#5ccf68,color:#111111
+    style PIPE fill:#c9f5c9,stroke:#5ccf68,color:#111111
+    style SUP fill:#c9f5c9,stroke:#5ccf68,color:#111111
+    style CICD fill:#fff3d1,stroke:#f0c040,color:#111111
+    style DOWN fill:#f2f2f2,stroke:#999999,color:#111111
 ```
 
 # C1: Sensor Quality and Data Validation Service
