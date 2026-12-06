@@ -1,9 +1,77 @@
 # System Architecture
 
-@startuml
-Alice->Bob : Hello
-return ok
-@enduml
+```mermaid
+flowchart TB
+    subgraph DS["Data source"]
+        direction LR
+        CSV[("Dataset CSV<br/>20 machines, 3 years")] --> Split["Chronological split<br/>Y1-Y2 train/val, Y3 test"]
+        Split -- Y3 --> Replay["Replay script<br/>streams Y3 in chunks"]
+    end
+
+    subgraph OT["Offline training"]
+        direction LR
+        FE["Feature<br/>engineering (M1)"] --> CorrOff["Corrupted<br/>measurements (M3)<br/>frozen values, spikes"]
+        CorrOff --> Train["Classifier model<br/>training (M4)"]
+        Train --> Registry[("Model registry (N3)<br/>joblib + metadata<br/>MLflow")]
+        Registry --> FinalTest["Final test (M5)<br/>Year 3 metrics"]
+    end
+
+    subgraph C1["C1 service (Docker container)"]
+        direction TB
+        subgraph PIPE["Ingest pipeline"]
+            direction LR
+            API["API layer<br/>FastAPI + Pydantic"] --> Val["Validation<br/>(F2)"]
+            Val --> Missing["Missing values (M2)<br/>median per<br/>machine/chunk"]
+            Missing --> Corr["Corrupted<br/>measurements (M3)<br/>frozen values, spikes"]
+            Corr --> Unusual["Unusual<br/>conditions (M4)<br/>drift detection"]
+            Unusual --> Log["Log data"]
+            Corr --> Log
+            Log --> C2Client["C2 client (F3)<br/>retry + queue"]
+        end
+        subgraph SUP["Endpoints and storage"]
+            direction LR
+            Monitor["Monitoring (N7)<br/>GET /health"]
+            Meta["Model metadata (N3)<br/>GET /v1/model"]
+            Report["Report builder (M6)<br/>GET /v1/quality-report"]
+            Monitor ~~~ Meta ~~~ DB[("Database<br/>SQLite")] --> Report
+            DB --> Drift["Data drift tool<br/>Evidently AI"]
+        end
+        PIPE -- "API serves endpoints,<br/>log data stored,<br/>drift result to C2 client" --> SUP
+    end
+
+    subgraph CICD["CI/CD"]
+        direction LR
+        Repo["GitHub repo<br/>uv, Ruff, pytest"] --> GHA["GitHub Actions<br/>lint, test, build image"]
+        GHA --> GHCR[("Container registry<br/>GHCR")] --> Deploy["Deploy target<br/>Azure"]
+    end
+
+    subgraph DOWN["Downstream"]
+        direction LR
+        C2["C2<br/>Failure Prediction"] --> C3["C3<br/>Maintenance Planning"]
+    end
+
+    External["External callers<br/>C2, C3, team, dashboards"]
+
+    DS -- "Y1-Y2 train,<br/>Y3 test set" --> OT
+    DS -- "Y3 replay:<br/>POST /v1/chunks (F1)" --> C1
+    OT -. "classifier (M4)" .-> C1
+    External -- GET requests --> C1
+    C1 -- POST cleaned data --> DOWN
+    C1 -. deployed by .- CICD
+
+    %% Colours of the original architecture diagram
+    classDef box fill:#ffffff,stroke:#222222,color:#111111
+    classDef outside fill:#e6e6e6,stroke:#555555,color:#111111
+    class CSV,Split,Replay,FE,CorrOff,Train,Registry,FinalTest,API,Val,Missing,Corr,Unusual,Log,C2Client,Monitor,Meta,Report,DB,Drift,Repo,GHA,GHCR,Deploy box
+    class External,C2,C3 outside
+    style DS fill:#e3efff,stroke:#5b9bf0,color:#111111
+    style OT fill:#f6dcfa,stroke:#d27fe6,color:#111111
+    style C1 fill:#c9f5c9,stroke:#5ccf68,color:#111111
+    style PIPE fill:#c9f5c9,stroke:#5ccf68,color:#111111
+    style SUP fill:#c9f5c9,stroke:#5ccf68,color:#111111
+    style CICD fill:#fff3d1,stroke:#f0c040,color:#111111
+    style DOWN fill:#f2f2f2,stroke:#999999,color:#111111
+```
 
 # C1: Sensor Quality and Data Validation Service
 
@@ -90,7 +158,7 @@ Decisions should not be based on
 unreliable sensor measurements. The purpose of this service is to identify and
 manage sensor quality issues before data is used by downstream services.
 
-#### Required Machine Learning Functionality 
+#### Required Machine Learning Functionality
 This service must
 include a machine learning component that evaluates incoming sensor data and
 identifies potential quality problems.
@@ -105,7 +173,7 @@ The exact modeling approach is left to the team.
 #### Required API Capabilities
 The service should provide functionality for:
 
-Inputs: 
+Inputs:
 - POST chunks of data from different machines�
-Outputs: 
+Outputs:
 - POST to C2 to add cleaned data from one machine for fault prediction - GET quality report - GET model information
