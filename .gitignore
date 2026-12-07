@@ -60,3 +60,10 @@ terraform.rc
 publish-profile.xml
 predictive_maintenance_data(in).csv
 modeling/.ipynb_checkpoints/modeling-checkpoint.ipynb
+
+# Environment variables and database credentials
+.env
+.env.*
+
+# Allow the environment configuration template
+!.env.example
