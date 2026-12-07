@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from validation_service_c1 import chunk_service
 from validation_service_c1.c2_forwarder import C2Forwarder
 
+from .model_registry import load_model
 from .schema import SensorBatch
 
 logger = logging.getLogger("uvicorn.error")
@@ -17,6 +18,8 @@ logger = logging.getLogger("uvicorn.error")
 
 @asynccontextmanager
 async def lifespan(fastapi: FastAPI):
+    # Load the unusual-condition model once at startup (N3), not per request.
+    fastapi.state.model = load_model()
     timeout = httpx.Timeout(10.0, connect=3.0)
     async with httpx.AsyncClient(timeout=timeout) as client:
         fastapi.state.http_client = client
@@ -85,13 +88,22 @@ async def receive_chunk(batch: SensorBatch, request: Request) -> dict:
 
 
 @app.get("/health")
-async def health() -> dict:
-    return {"status": "ok"}
+async def health(request: Request) -> dict:
+    """Liveness, plus where the model came from: registry, fallback or none (N4)."""
+    model = getattr(request.app.state, "model", None)
+    return {"status": "ok", "model_source": model.source if model else "none"}
 
 
 @app.get("/v1/model")
-async def get_deployed_model() -> dict:
-    raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail="Not implemented yet")
+async def get_deployed_model(request: Request) -> dict:
+    """F5: name, version, alias and type of the loaded unusual-condition model."""
+    model = getattr(request.app.state, "model", None)
+    if model is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"status": "unavailable", "message": "No unusual-condition model is loaded."},
+        )
+    return model.info()
 
 
 if __name__ == "__main__":
