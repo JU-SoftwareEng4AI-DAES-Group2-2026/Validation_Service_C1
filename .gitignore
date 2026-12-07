@@ -67,3 +67,7 @@ modeling/.ipynb_checkpoints/modeling-checkpoint.ipynb
 
 # Allow the environment configuration template
 !.env.example
+# Local MLflow registry (uv run mlflow server ...)
+mlflow.db
+mlartifacts/
+mlruns/

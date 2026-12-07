@@ -126,6 +126,9 @@ resource "azurerm_linux_web_app" "c1_api" {
   app_settings = {
     WEBSITES_PORT = "8000"
     WEBSITES_ENABLE_APP_SERVICE_STORAGE = "false"
+    # Base URL of C2; requests go to {C2_URL}/api/v1/data. Empty keeps forwarding
+    # off. Fill in C2's deployed URL (e.g. "https://<c2-app>.azurewebsites.net").
+    C2_URL = ""
   }
 }
 
@@ -170,5 +173,3 @@ output "c1_webapp_url" {
 # admin_enabled       = true
 # anonymous_pull_enabled = true
 #}
-
-
