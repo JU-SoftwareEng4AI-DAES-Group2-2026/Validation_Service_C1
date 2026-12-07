@@ -17,3 +17,6 @@ using locked dependencies from uv.
 - Verified that all 176 existing tests pass in Docker and tested validation, imputation and invalid-input rejection over http.
 - Replayed one day of data across the Docker network before image publishing and documented deployment and verification commands.
 # 49. KW 30.11 - 06.12
+- Merged issue N1 that I worked on last week
+- Started working on Issue N8
+- Reviewed PR's
