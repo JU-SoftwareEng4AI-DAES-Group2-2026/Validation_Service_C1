@@ -103,6 +103,39 @@ The current processing path is JSON input validation followed by missing-value
 detection and imputation. C2 forwarding, model information, quality reports and
 the remaining ML capabilities are separate requirements still to be implemented.
 
+## N8: Data drift monitoring and handling strategy
+
+Run the standalone, database-independent monitor from the repository root:
+
+```bash
+uv run python -m tools.drift_check --end-date 2014-08-09
+```
+
+It compares a fixed training reference (January 14, 2012 to January 14, 2014)
+and the previous adjacent seven-day window with the current seven-day window,
+overall and per operating mode. Dates include their start and exclude their end.
+The proposed frequency is once per simulated day; scheduling is not implemented.
+
+Evidently computes normalized Wasserstein distance for each sensor with a 0.1
+threshold, then flags dataset drift when at least 0.5 of the sensors drift.
+Comparisons require a provisional 100 valid observations on each side; missing
+or insufficient subsets are skipped. Existing corruption exclusion and complete,
+finite-row filtering use history before each window's own cutoff. Local HTML/JSON
+reports and sample/exclusion summaries are saved under `reports/drift_monitoring/`.
+
+Historical checks detect the August 2, 2014 change, but the training baseline
+also alerts in January and July. Increased temperature and RPM scores provide
+additional evidence; a binary alert does not uniquely identify the August shift
+or prove concept drift. Review affected sensors, modes, data quality and model
+performance before deciding whether retraining and N3 model promotion are justified.
+
+See [detailed N8 usage, evaluation, handling strategy and limitations](tools/README.md#drift_checkpy).
+PostgreSQL integration and end-to-end verification remain pending
+[issue #42](https://github.com/JU-SoftwareEng4AI-DAES-Group2-2026/Validation_Service_C1/issues/42).
+Automatic retraining, C2 drift forwarding and database persistence of drift reports
+are not implemented. The architecture diagram above is not evidence that these
+N8 integrations are currently connected.
+
 # Requirements
 
 ## C1: Sensor Quality and Data Validation Service

@@ -60,3 +60,12 @@ terraform.rc
 publish-profile.xml
 predictive_maintenance_data(in).csv
 modeling/.ipynb_checkpoints/modeling-checkpoint.ipynb
+
+# Generated local drift-monitoring reports.
+/reports/drift_monitoring/
+
+# Local N8 exploration and dependency backup; maintained reproduction is in tools/README.md.
+/reports/drift_experiment/
+/drift_experiment.html
+/drift_experiment.py
+/uv.lock.backup
