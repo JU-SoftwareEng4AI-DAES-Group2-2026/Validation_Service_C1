@@ -16,6 +16,9 @@ from validation_service_c1 import api, chunk_service
 from validation_service_c1.api import app
 from validation_service_c1.c2_schema import DriftChunk
 
+# Mock database persistence for all C2 wiring tests.
+pytestmark = pytest.mark.usefixtures("mock_database_persistence")
+
 
 def make_record(hour=0, machine_id="M001", **overrides):
     record = {

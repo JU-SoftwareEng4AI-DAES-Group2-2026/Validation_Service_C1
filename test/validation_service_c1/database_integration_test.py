@@ -1,8 +1,10 @@
 import os
+from datetime import datetime
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect
 from sqlalchemy.orm import Session
+
 
 from validation_service_c1.db.database_schema import Base
 from sqlalchemy import inspect
@@ -16,12 +18,16 @@ from datetime import datetime
 
 from validation_service_c1.db.database_schema import ProcessedReading
 
+from validation_service_c1.db.database_schema import (
+    Base,
+    ProcessedReading,
+    SensorReading,
+)
+
 
 # Database fixtures for integration tests.
 # These fixtures set up a test database and provide a session for each test,
 # ensuring that changes made during tests do not persist and affect other tests.
-
-client = TestClient(app)
 
 
 @pytest.fixture(scope="module")
