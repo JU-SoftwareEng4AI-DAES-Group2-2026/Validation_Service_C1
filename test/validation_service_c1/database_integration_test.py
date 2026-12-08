@@ -7,7 +7,10 @@ from sqlalchemy.orm import Session
 from validation_service_c1.db.database_schema import Base
 from sqlalchemy import inspect
 from datetime import datetime
+from fastapi.testclient import TestClient
 
+from validation_service_c1 import chunk_service
+from validation_service_c1.api import app
 from validation_service_c1.db.database_schema import SensorReading
 from datetime import datetime
 
@@ -17,6 +20,10 @@ from validation_service_c1.db.database_schema import ProcessedReading
 # Database fixtures for integration tests.
 # These fixtures set up a test database and provide a session for each test,
 # ensuring that changes made during tests do not persist and affect other tests.
+
+client = TestClient(app)
+
+
 @pytest.fixture(scope="module")
 def test_engine():
     """Create the database engine and initialise the test tables.
@@ -198,3 +205,25 @@ def test_insert_and_read_processed_reading(db_session):
     assert result.model_version == "test-v1"
     assert result.delivered_to_c2 is False
     assert result.processed_at is not None
+
+
+# prevent the existing F1 API tests from connecting to PostgreSQL,
+# while allowing them to continue testing validation and imputation as before.
+# Automatically execute this fixture before every api test in api.
+
+
+@pytest.fixture(autouse=True)
+def mock_database_persistence(monkeypatch):
+    """Mock database persistence for F1 API tests.
+
+    Prevents API tests from writing to PostgreSQL, allowing
+    validation and imputation to be tested independently.
+
+    Args:
+        monkeypatch: Pytest fixture used to replace database persistence.
+    """
+    monkeypatch.setattr(
+        chunk_service,
+        "save_processed_readings",
+        lambda readings: None,
+    )
