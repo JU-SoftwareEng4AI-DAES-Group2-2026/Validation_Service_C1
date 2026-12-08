@@ -45,8 +45,7 @@ services:
     init: true
     restart: unless-stopped
 
-  # Optional year-3 dataset replay.
-  # Read sensor readings from PostgreSQL and send chunks to C1.
+  
   # Model registry (N3). Runs and registered models live in SQLite, model files
   # under /mlflow/artifacts; both are kept in the mlflow-data volume.
   mlflow:

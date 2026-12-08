@@ -20,7 +20,11 @@ from pathlib import Path
 
 import polars as pl
 
-DATA_PATH = Path(__file__).resolve().parent.parent / "predictive_maintenance_data.parquet"
+from sqlalchemy import text
+
+from validation_service_c1.db.database_connection import engine
+
+
 DEFAULT_URL = "http://localhost:3333/v1/chunks"
 
 COLUMNS = [
@@ -36,14 +40,45 @@ COLUMNS = [
 
 
 def load_year3() -> pl.DataFrame:
-    """Load the sensor columns for year 3 of the dataset (2 to 3 years after the first timestamp)."""
-    ts = pl.col("timestamp")
-    return (
-        pl.read_parquet(DATA_PATH, columns=COLUMNS)
-        .filter((ts >= ts.min().dt.offset_by("2y")) & (ts < ts.min().dt.offset_by("3y")))
-        .with_columns(pl.col("machine_id", "operating_mode").cast(pl.String))
-        .sort("timestamp", "machine_id")
-    )
+    """Load year 3 sensor readings from PostgreSQL.
+
+    Retrieves only the eight input columns required by the
+    C1 validation service. Year 3 is calculated relative to
+    the earliest timestamp in the dataset.
+
+    Returns:
+        A Polars DataFrame containing year 3 sensor readings,
+        sorted by timestamp and machine ID.
+    """
+    query = text("""
+        SELECT
+            timestamp,
+            machine_id,
+            operating_mode,
+            temperature,
+            vibration,
+            pressure,
+            rpm,
+            power
+        FROM sensor_readings
+        WHERE timestamp >= (
+            SELECT MIN(timestamp) + INTERVAL '2 years'
+            FROM sensor_readings
+        )
+        AND timestamp < (
+            SELECT MIN(timestamp) + INTERVAL '3 years'
+            FROM sensor_readings
+        )
+        ORDER BY timestamp, machine_id
+    """)
+
+    with engine.connect() as connection:
+        df = pl.read_database(
+            query=query,
+            connection=connection,
+        )
+
+    return df.select(COLUMNS).with_columns(pl.col("machine_id", "operating_mode").cast(pl.String))
 
 
 def select(

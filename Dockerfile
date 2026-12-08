@@ -38,7 +38,7 @@ CMD ["uvicorn", "validation_service_c1.api:app", "--host", "0.0.0.0", "--port", 
 # Optional replay tool; the API image does not need the dataset.
 FROM runtime AS replay
 COPY tools/ ./tools/
-COPY predictive_maintenance_data.parquet ./predictive_maintenance_data.parquet
+
 ENTRYPOINT ["python", "tools/chunk_sender.py"]
 CMD ["--url", "http://validation-service:8000/v1/chunks"]
 
