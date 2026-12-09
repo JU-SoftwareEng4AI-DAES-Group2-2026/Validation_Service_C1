@@ -15,6 +15,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --no-editable
 
 FROM builder AS test
+ENV PATH="/app/.venv/bin:$PATH"
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --dev --no-editable
 COPY test/ ./test/
@@ -38,7 +39,7 @@ CMD ["uvicorn", "validation_service_c1.api:app", "--host", "0.0.0.0", "--port", 
 # Optional replay tool; the API image does not need the dataset.
 FROM runtime AS replay
 COPY tools/ ./tools/
-COPY predictive_maintenance_data.parquet ./predictive_maintenance_data.parquet
+
 ENTRYPOINT ["python", "tools/chunk_sender.py"]
 CMD ["--url", "http://validation-service:8000/v1/chunks"]
 

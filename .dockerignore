@@ -13,3 +13,6 @@
 !predictive_maintenance_data.parquet
 **/__pycache__/
 **/*.pyc
+# Environment variables and database credentials
+.env
+.env.*

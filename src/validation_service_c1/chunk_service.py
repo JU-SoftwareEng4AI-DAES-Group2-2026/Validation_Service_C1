@@ -2,9 +2,22 @@ import logging
 
 import polars as pl
 from fastapi import HTTPException, Request, status
+from sqlalchemy.exc import SQLAlchemyError
 
-from validation_service_c1.c2_schema import build_c2_requests
-from validation_service_c1.detect_and_impute import SENSOR_DATA, detect_and_impute
+from validation_service_c1.c2_schema import (
+    DriftChunk,
+    build_c2_requests,
+)
+from validation_service_c1.db.db_processed_readings import (
+    map_processed_readings,
+)
+from validation_service_c1.db.save_processed_readings import (
+    save_processed_readings,
+)
+from validation_service_c1.detect_and_impute import (
+    SENSOR_DATA,
+    detect_and_impute,
+)
 from validation_service_c1.schema import SensorBatch
 
 # Explicit schema so a sensor that is entirely null in a chunk still becomes
@@ -19,18 +32,27 @@ CHUNK_SCHEMA = {
 logger = logging.getLogger("uvicorn.error")
 
 
-def send_to_c2(imputed: pl.DataFrame, request: Request) -> None:
-    """send to worker"""
+def send_to_c2(chunks: list[DriftChunk], request: Request) -> None:
+    """Submit prepared chunks to the C2 forwarding worker.
+
+    Args:
+        chunks: Validated C2 payloads.
+        request: Incoming FastAPI request.
+
+    Returns:
+        None.
+    """
     # getattr: TestClient without a `with` block never runs the lifespan.
     forwarder = getattr(request.app.state, "forwarder", None)
+
     if forwarder is None:
         return
+
     try:
-        for chunk in build_c2_requests(imputed):
+        for chunk in chunks:
             forwarder.submit(chunk)  # returns immediately
     except Exception:
-        # Policy: the chunk was accepted, so the client still gets 200.
-        logger.exception("C2 payload build failed (stage: payload build)")
+        logger.exception("C2 payload submission failed")
 
 
 def receive_chunk(batch: SensorBatch, request: Request) -> dict:
@@ -38,34 +60,82 @@ def receive_chunk(batch: SensorBatch, request: Request) -> dict:
         rows = [record.model_dump() for record in batch.records]
         df = pl.DataFrame(rows, schema=CHUNK_SCHEMA)
         imputed = detect_and_impute(df)  # M2
+
     except Exception as exc:
         # FAILURE 2 (500): the data was valid, but processing it crashed.
         logger.exception("M2 imputation failed")
+
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail={
                 "status": "failed",
                 "stage": "imputation (M2)",
-                "message": "Chunk was valid, but imputing missing values failed.",
+                "message": ("Chunk was valid, but imputing missing values failed."),
                 "error": f"{type(exc).__name__}: {exc}",
             },
-        )
+        ) from exc
 
     # SUCCESS: validated and imputed.
     still_null = imputed.select(SENSOR_DATA).null_count().row(0, named=True)
 
-    send_to_c2(imputed, request)
+    # Prepare C2 payloads.
+    chunks: list[DriftChunk] = []
+
+    try:
+        chunks = build_c2_requests(imputed)
+
+    except Exception:
+        # Processed readings must still be stored if payload building fails.
+        logger.exception("C2 payload build failed (stage: payload build)")
+
+    # F5: Map and store all processed readings in PostgreSQL.
+    try:
+        processed_readings = map_processed_readings(imputed, chunks)
+
+        save_processed_readings(processed_readings)
+
+        logger.info(
+            "Database persistence completed for %s processed readings",
+            len(processed_readings),
+        )
+
+    except SQLAlchemyError as exc:
+        logger.exception("Failed to store processed readings")
+
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "status": "failed",
+                "stage": "database persistence (F5)",
+                "message": "Processed readings could not be stored.",
+            },
+        ) from exc
+
+    except Exception as exc:
+        logger.exception("Failed to map processed readings")
+
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={
+                "status": "failed",
+                "stage": "database mapping (F5)",
+                "message": "Processed readings could not be mapped.",
+            },
+        ) from exc
+
+    # Forward to C2 only after successful database persistence.
+    send_to_c2(chunks, request)
 
     return {
         "status": "success",
-        "message": f"Chunk validated and imputed: {len(batch.records)} record(s).",
+        "message": (f"Chunk validated and imputed: {len(batch.records)} record(s)."),
         "accepted": len(batch.records),
         "machines": sorted({r.machine_id for r in batch.records}),
-        # Number of values M2 filled in per sensor (sum of the *_imputed flags).
+        # Number of values M2 filled in per sensor.
         "imputed_per_sensor": {
             sensor: int(imputed[f"{sensor}_imputed"].sum()) - still_null[sensor] for sensor in SENSOR_DATA
         },
-        # Gaps M2 could not fill (machine had no readings for that sensor in this chunk).
+        # Gaps M2 could not fill.
         "still_null": still_null,
         "records": imputed.to_dicts(),
     }

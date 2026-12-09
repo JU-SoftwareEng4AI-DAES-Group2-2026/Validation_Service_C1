@@ -23,14 +23,46 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+
+    # Database configuration for CI container tests.
+    env:
+      POSTGRES_DB: validation_c1_test
+      POSTGRES_USER: c1_test_user
+      POSTGRES_PASSWORD: test_password
+      DATABASE_URL: postgresql+psycopg://c1_test_user:test_password@db:5432/validation_c1_test
+      TEST_DATABASE_URL: postgresql+psycopg://c1_test_user:test_password@db:5432/validation_c1_test
+
+    
     steps:
       - uses: actions/checkout@v6.1.0
         with:
           lfs: true
+              # Start PostgreSQL before executing integration tests.
+      - name: Start PostgreSQL
+        run: docker compose up -d --wait db
       - name: Run tests in the Linux image
         run: |
           docker build --target test --tag validation-service-tests .
-          docker run --rm validation-service-tests
+          docker run --rm \
+            --network validation-service-c1_default \
+            -e DATABASE_URL \
+            -e TEST_DATABASE_URL \
+            validation-service-tests
+         # NEW: Initialise tables and seed the dataset for replay testing.
+      - name: Initialise and seed PostgreSQL
+        run: |
+          docker run --rm \
+            --network validation-service-c1_default \
+            -e DATABASE_URL \
+            validation-service-tests \
+            python -m validation_service_c1.db.create_tables
+
+          docker run --rm \
+            --network validation-service-c1_default \
+            -e DATABASE_URL \
+            -v "$PWD/predictive_maintenance_data.parquet:/app/predictive_maintenance_data.parquet:ro" \
+            validation-service-tests \
+            python src/scripts/seed_db.py
       - name: Start C1 with Compose
         run: docker compose up --build --wait --wait-timeout 120
       - name: Check the container API and imputation pipeline
