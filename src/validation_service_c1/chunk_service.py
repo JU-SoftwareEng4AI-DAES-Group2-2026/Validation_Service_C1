@@ -57,9 +57,8 @@ def send_to_c2(chunks: list[DriftChunk], request: Request) -> None:
 
 def receive_chunk(batch: SensorBatch, request: Request) -> dict:
 
-    final_data_frame = pl.DataFrame()
     model_version = "no model used"
-    
+
     # M2 detect and impute on the imported record
     try:
         rows = [record.model_dump() for record in batch.records]
@@ -96,7 +95,7 @@ def receive_chunk(batch: SensorBatch, request: Request) -> dict:
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail={
                 "status": "failed",
-                "stage": "model fitting (M7)",
+                "stage": "model prediction (M7)",
                 "message": ("The model failed to predict on the data"),
                 "error": f"{type(exc).__name__}: {exc}",
             },
@@ -148,7 +147,7 @@ def receive_chunk(batch: SensorBatch, request: Request) -> dict:
                 "message": "Processed readings could not be mapped.",
             },
         ) from exc
-    
+
     # Forward to C2 only after successful database persistence.
     send_to_c2(chunks, request)
 
