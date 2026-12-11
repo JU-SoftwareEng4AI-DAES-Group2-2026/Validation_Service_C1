@@ -11,10 +11,15 @@ import time
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from validation_service_c1 import api, chunk_service
 from validation_service_c1.api import app
 from validation_service_c1.c2_schema import DriftChunk
+from validation_service_c1.db.database_schema import ProcessedReading
+
+# Every request in this module stores its readings in in-memory SQLite.
+pytestmark = pytest.mark.usefixtures("sqlite_db")
 
 
 def make_record(hour=0, machine_id="M001", **overrides):
@@ -153,6 +158,18 @@ def test_lifespan_starts_a_forwarder_that_posts_to_c2(mock_c2, monkeypatch):
         "M001-2014-01-14T00:00:00Z",
         "M002-2014-01-14T00:00:00Z",
     ]
+
+
+def test_delivered_readings_are_marked_in_the_database(mock_c2, monkeypatch, db_session):
+    monkeypatch.setenv("C2_URL", "http://c2.test")
+
+    def delivered_flags():
+        db_session.expire_all()
+        return [r.delivered_to_c2 for r in db_session.scalars(select(ProcessedReading))]
+
+    with TestClient(app) as client:
+        assert client.post("/v1/chunks", json={"records": [make_record(0), make_record(1)]}).status_code == 200
+        wait_for(lambda: delivered_flags() == [True, True])
 
 
 @pytest.mark.parametrize("c2_url", [None, "", "   "])

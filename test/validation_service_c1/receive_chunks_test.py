@@ -13,6 +13,9 @@ from fastapi.testclient import TestClient
 from validation_service_c1 import chunk_service
 from validation_service_c1.api import app
 
+# Every request in this module stores its readings in in-memory SQLite.
+pytestmark = pytest.mark.usefixtures("sqlite_db")
+
 client = TestClient(app)
 
 

@@ -15,6 +15,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --no-editable
 
 FROM builder AS test
+ENV PATH="/app/.venv/bin:$PATH"
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --dev --no-editable
 COPY test/ ./test/
@@ -33,12 +34,14 @@ USER app
 EXPOSE 8000
 HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=3 \
     CMD ["python", "-c", "import json, urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2); assert r.status == 200 and json.load(r)['status'] == 'ok'"]
-CMD ["uvicorn", "validation_service_c1.api:app", "--host", "0.0.0.0", "--port", "8000"]
+# Bring the database schema up to date (Alembic), then serve. A failed migration
+# stops the container instead of serving with a wrong schema.
+CMD ["sh", "-c", "python -m validation_service_c1.db.migrate && exec uvicorn validation_service_c1.api:app --host 0.0.0.0 --port 8000"]
 
 # Optional replay tool; the API image does not need the dataset.
 FROM runtime AS replay
 COPY tools/ ./tools/
-COPY predictive_maintenance_data.parquet ./predictive_maintenance_data.parquet
+
 ENTRYPOINT ["python", "tools/chunk_sender.py"]
 CMD ["--url", "http://validation-service:8000/v1/chunks"]
 

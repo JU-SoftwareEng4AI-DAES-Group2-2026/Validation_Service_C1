@@ -7,6 +7,7 @@ import random
 import httpx
 
 from .c2_schema import DriftChunk
+from .db.save_processed_readings import mark_readings_as_delivered
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -101,6 +102,16 @@ class C2Forwarder:
                         attempt,
                         status,
                     )
+                    try:
+                        await asyncio.to_thread(
+                            mark_readings_as_delivered,
+                            chunk,
+                        )
+                    except Exception:
+                        logger.exception(
+                            "Failed to update delivery status for chunk_id=%s",
+                            chunk.chunk_id,
+                        )
                     return
                 if status not in RETRY_STATUSES:
                     # Never log the response body: C2 may echo the readings back.

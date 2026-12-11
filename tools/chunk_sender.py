@@ -16,11 +16,14 @@ import time
 import urllib.error
 import urllib.request
 from datetime import date, datetime, timedelta
-from pathlib import Path
 
 import polars as pl
+import sqlalchemy as sa  # not `from ... import select`: this script defines its own select()
+from sqlmodel import SQLModel
 
-DATA_PATH = Path(__file__).resolve().parent.parent / "predictive_maintenance_data.parquet"
+import validation_service_c1.db.database_schema  # noqa: F401  (registers the tables on SQLModel.metadata)
+from validation_service_c1.db.database_connection import engine
+
 DEFAULT_URL = "http://localhost:3333/v1/chunks"
 
 COLUMNS = [
@@ -35,15 +38,42 @@ COLUMNS = [
 ]
 
 
+def add_years(ts: datetime, years: int) -> datetime:
+    """Shift a timestamp by whole years; 29 February becomes 28 February (like PostgreSQL)."""
+    try:
+        return ts.replace(year=ts.year + years)
+    except ValueError:
+        return ts.replace(year=ts.year + years, day=28)
+
+
 def load_year3() -> pl.DataFrame:
-    """Load the sensor columns for year 3 of the dataset (2 to 3 years after the first timestamp)."""
-    ts = pl.col("timestamp")
-    return (
-        pl.read_parquet(DATA_PATH, columns=COLUMNS)
-        .filter((ts >= ts.min().dt.offset_by("2y")) & (ts < ts.min().dt.offset_by("3y")))
-        .with_columns(pl.col("machine_id", "operating_mode").cast(pl.String))
-        .sort("timestamp", "machine_id")
-    )
+    """Load year 3 sensor readings from the database.
+
+    Retrieves only the eight input columns required by the
+    C1 validation service. Year 3 is calculated relative to
+    the earliest timestamp in the dataset. The boundaries are
+    computed in Python so the query runs on PostgreSQL and SQLite.
+
+    Returns:
+        A Polars DataFrame containing year 3 sensor readings,
+        sorted by timestamp and machine ID.
+    """
+    table = SQLModel.metadata.tables["sensor_readings"]
+    with engine.connect() as connection:
+        first = connection.execute(sa.select(sa.func.min(table.c.timestamp))).scalar_one()
+        if first is None:  # empty table
+            return pl.DataFrame(schema=dict.fromkeys(COLUMNS, pl.Float64)).with_columns(
+                pl.col("timestamp").cast(pl.Datetime("us")),
+                pl.col("machine_id", "operating_mode").cast(pl.String),
+            )
+        query = (
+            sa.select(*(table.c[column] for column in COLUMNS))
+            .where(table.c.timestamp >= add_years(first, 2), table.c.timestamp < add_years(first, 3))
+            .order_by(table.c.timestamp, table.c.machine_id)
+        )
+        df = pl.read_database(query=query, connection=connection)
+
+    return df.select(COLUMNS).with_columns(pl.col("machine_id", "operating_mode").cast(pl.String))
 
 
 def select(

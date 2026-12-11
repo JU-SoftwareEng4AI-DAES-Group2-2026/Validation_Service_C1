@@ -19,7 +19,7 @@ jobs:
   build:
     name: python
     runs-on: ubuntu-latest
-
+    # Tests use in-memory SQLite (test/conftest.py): no database service needed.
     steps:
       - uses: actions/checkout@v7.0.1
 
