@@ -1,10 +1,22 @@
 from sqlalchemy import update
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.dialects import postgresql, sqlite
+from sqlmodel import col
 
 from validation_service_c1.c2_schema import DriftChunk
 from validation_service_c1.db.database_connection import SessionLocal
 from validation_service_c1.db.database_schema import ProcessedReading
 from validation_service_c1.db.db_processed_readings import normalise_timestamp
+
+PRIMARY_KEY = ["machine_id", "timestamp", "model_version"]
+
+
+def _insert_ignoring_duplicates(dialect_name: str) -> postgresql.Insert | sqlite.Insert:
+    """INSERT ... ON CONFLICT DO NOTHING for PostgreSQL (service) or SQLite (tests).
+
+    Both dialects support the same clause, but SQLAlchemy builds it per dialect.
+    """
+    dialect = sqlite if dialect_name == "sqlite" else postgresql
+    return dialect.insert(ProcessedReading).on_conflict_do_nothing(index_elements=PRIMARY_KEY)
 
 
 def save_processed_readings(
@@ -47,15 +59,8 @@ def save_processed_readings(
         for reading in readings
     ]
 
-    statement = insert(ProcessedReading).on_conflict_do_nothing(
-        index_elements=[
-            "machine_id",
-            "timestamp",
-            "model_version",
-        ]
-    )
-
     with SessionLocal.begin() as session:
+        statement = _insert_ignoring_duplicates(session.get_bind().dialect.name)
         session.execute(statement, rows)
 
 
@@ -76,10 +81,11 @@ def mark_readings_as_delivered(chunk: DriftChunk) -> None:
     statement = (
         update(ProcessedReading)
         .where(
-            ProcessedReading.machine_id == chunk.machine_id,
-            ProcessedReading.model_version == chunk.model_version,
-            ProcessedReading.timestamp.in_(timestamps),
-            ProcessedReading.chunk_id == chunk.chunk_id,
+            # col(): SQLModel types attributes as plain values; col() gives the column.
+            col(ProcessedReading.machine_id) == chunk.machine_id,
+            col(ProcessedReading.model_version) == chunk.model_version,
+            col(ProcessedReading.timestamp).in_(timestamps),
+            col(ProcessedReading.chunk_id) == chunk.chunk_id,
         )
         .values(delivered_to_c2=True)
     )

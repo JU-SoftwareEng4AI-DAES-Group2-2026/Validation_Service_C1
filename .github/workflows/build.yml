@@ -19,26 +19,7 @@ jobs:
   build:
     name: python
     runs-on: ubuntu-latest
-      # Temporary PostgreSQL database for integration tests.
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_DB: validation_c1_test
-          POSTGRES_USER: c1_test_user
-          POSTGRES_PASSWORD: test_password
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U c1_test_user -d validation_c1_test"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-     # Database connection strings for CI tests.
-    env:
-      DATABASE_URL: postgresql+psycopg://c1_test_user:test_password@127.0.0.1:5432/validation_c1_test
-      TEST_DATABASE_URL: postgresql+psycopg://c1_test_user:test_password@127.0.0.1:5432/validation_c1_test
-
+    # Tests use in-memory SQLite (test/conftest.py): no database service needed.
     steps:
       - uses: actions/checkout@v7.0.1
 

@@ -3,13 +3,13 @@ from datetime import datetime
 import polars as pl
 
 from validation_service_c1.c2_schema import build_c2_requests
-from validation_service_c1.detect_and_impute import detect_and_impute
 from validation_service_c1.db.db_processed_readings import (
     map_processed_readings,
 )
 from validation_service_c1.db.save_processed_readings import (
     save_processed_readings,
 )
+from validation_service_c1.detect_and_impute import detect_and_impute
 
 
 def main() -> None:

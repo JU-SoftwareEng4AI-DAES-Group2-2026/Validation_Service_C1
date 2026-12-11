@@ -30,32 +30,28 @@ jobs:
       POSTGRES_USER: c1_test_user
       POSTGRES_PASSWORD: test_password
       DATABASE_URL: postgresql+psycopg://c1_test_user:test_password@db:5432/validation_c1_test
-      TEST_DATABASE_URL: postgresql+psycopg://c1_test_user:test_password@db:5432/validation_c1_test
 
-    
+
     steps:
       - uses: actions/checkout@v6.1.0
         with:
           lfs: true
-              # Start PostgreSQL before executing integration tests.
+      # PostgreSQL is only needed for seeding and the replay smoke test.
       - name: Start PostgreSQL
         run: docker compose up -d --wait db
       - name: Run tests in the Linux image
         run: |
           docker build --target test --tag validation-service-tests .
-          docker run --rm \
-            --network validation-service-c1_default \
-            -e DATABASE_URL \
-            -e TEST_DATABASE_URL \
-            validation-service-tests
-         # NEW: Initialise tables and seed the dataset for replay testing.
-      - name: Initialise and seed PostgreSQL
+          # Tests use in-memory SQLite, so they need neither the network nor DATABASE_URL.
+          docker run --rm validation-service-tests
+      # Create the tables with the Alembic migrations and seed the dataset for replay testing.
+      - name: Migrate and seed PostgreSQL
         run: |
           docker run --rm \
             --network validation-service-c1_default \
             -e DATABASE_URL \
             validation-service-tests \
-            python -m validation_service_c1.db.create_tables
+            python -m validation_service_c1.db.migrate
 
           docker run --rm \
             --network validation-service-c1_default \

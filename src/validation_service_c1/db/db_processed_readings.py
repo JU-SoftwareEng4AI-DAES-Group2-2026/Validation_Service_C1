@@ -74,18 +74,12 @@ def map_processed_readings(
 
         first_timestamp = normalise_timestamp(machine_data["timestamp"][0])
 
-        chunk_id = (
-            chunk.chunk_id
-            if chunk is not None
-            else f"{machine_id}-{first_timestamp.isoformat()}Z"
-        )
+        chunk_id = chunk.chunk_id if chunk is not None else f"{machine_id}-{first_timestamp.isoformat()}Z"
 
         for row in machine_data.to_dicts():
             quality_flags = row["quality_flags"]
 
-            unusual_condition = (
-                None if quality_flags else row.get("unusual_operating_condition")
-            )
+            unusual_condition = None if quality_flags else row.get("unusual_operating_condition")
 
             reading = ProcessedReading(
                 machine_id=machine_id,
@@ -99,9 +93,7 @@ def map_processed_readings(
                 unusual_operating_condition=unusual_condition,
                 quality_flags=quality_flags,
                 chunk_id=chunk_id,
-                model_version=(
-                    chunk.model_version if chunk is not None else model_version
-                ),
+                model_version=(chunk.model_version if chunk is not None else model_version),
                 delivered_to_c2=False,
             )
 
