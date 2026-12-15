@@ -20,3 +20,6 @@ using locked dependencies from uv.
 - Merged issue N1 that I worked on last week
 - Started working on Issue N8
 - Reviewed PR's
+# 50. KW 07.12 - 13.12
+- Started working on Issue N8, which is about Data Drift
+- Created an initial PR draft, but waiting for database to be complete for further testing
