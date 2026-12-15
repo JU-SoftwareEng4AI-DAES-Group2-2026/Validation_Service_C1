@@ -4,6 +4,7 @@ import os
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from sqlalchemy.engine import Engine
 
 
 # Retrieve the database connection string from the environment.
@@ -28,6 +29,21 @@ engine = (
 # Create the session factory only when a database engine exists.
 # If the database is not configured, SessionLocal remains None.
 SessionLocal = sessionmaker(bind=engine) if engine is not None else None
+
+
+def get_engine() -> Engine:
+    """Return the configured database engine.
+
+    Returns:
+        Engine: The configured SQLAlchemy database engine.
+
+    Raises:
+        RuntimeError: If DATABASE_URL is not configured.
+    """
+    if engine is None:
+        raise RuntimeError("Database is not configured. Please set DATABASE_URL.")
+
+    return engine
 
 
 class Base(DeclarativeBase):

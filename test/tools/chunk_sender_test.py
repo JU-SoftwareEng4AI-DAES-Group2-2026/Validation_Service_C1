@@ -13,6 +13,9 @@ import pytest
 
 SCRIPT = Path(__file__).resolve().parents[2] / "tools" / "chunk_sender.py"
 spec = importlib.util.spec_from_file_location("chunk_sender", SCRIPT)
+if spec is None or spec.loader is None:
+    raise ImportError("Could not load the chunk sender module.")
+
 chunk_sender = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(chunk_sender)
 
@@ -210,7 +213,7 @@ def server():
             self.send_response(state["status"])
             self.end_headers()
 
-        def log_message(self, *args):
+        def log_message(self, format: str, *args: object) -> None:
             pass
 
     httpd = HTTPServer(("127.0.0.1", 0), Handler)

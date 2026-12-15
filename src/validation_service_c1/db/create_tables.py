@@ -1,6 +1,6 @@
 """Initialize the PostgreSQL database tables for C1."""
 
-from .database_connection import engine
+from validation_service_c1.db.database_connection import get_engine
 from .database_schema import Base
 
 
@@ -13,7 +13,7 @@ def create_tables() -> None:
     Returns:
         None
     """
-    Base.metadata.create_all(bind=engine)
+    Base.metadata.create_all(bind=get_engine())
     print("Database tables created successfully.")
 
 
