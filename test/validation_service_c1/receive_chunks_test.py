@@ -13,7 +13,11 @@ from fastapi.testclient import TestClient
 from validation_service_c1 import chunk_service
 from validation_service_c1.api import app
 
+# fixture used to mock database persistence for all tests in this module
+pytestmark = pytest.mark.usefixtures("mock_database_persistence")
+
 client = TestClient(app)
+# Mock database persistence for all tests in this module.
 
 
 def make_record(hour=0, machine_id="M001", mode="NORMAL", **overrides):

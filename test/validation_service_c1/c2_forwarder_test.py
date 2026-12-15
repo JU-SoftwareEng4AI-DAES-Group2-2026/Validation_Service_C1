@@ -18,6 +18,8 @@ import pytest
 from validation_service_c1.c2_forwarder import C2Forwarder
 from validation_service_c1.c2_schema import DataDrift, DriftChunk, Reading
 
+pytestmark = pytest.mark.usefixtures("mock_database_delivery_status")
+
 BASE_URL = "http://c2.test"
 ENDPOINT = f"{BASE_URL}/api/v1/data"
 # Kept so wait_until still sleeps for real when a test patches asyncio.sleep.
