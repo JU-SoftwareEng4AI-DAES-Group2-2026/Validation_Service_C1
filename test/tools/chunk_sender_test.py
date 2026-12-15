@@ -7,68 +7,19 @@ import threading
 from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import polars as pl
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[2] / "tools" / "chunk_sender.py"
-
 spec = importlib.util.spec_from_file_location("chunk_sender", SCRIPT)
-
-if spec is None or spec.loader is None:
-    raise ImportError(f"Could not load module from {SCRIPT}")
-
 chunk_sender = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(chunk_sender)
 
-# START = datetime(2012, 1, 14)
+START = datetime(2012, 1, 14)
 YEAR3_START = datetime(2014, 1, 14)
 YEAR3_END = datetime(2015, 1, 14)
 MACHINES = ["M001", "M002"]
-
-mock_connection = MagicMock()
-
-
-@pytest.fixture
-def dataset(monkeypatch):
-    """Mock database retrieval using synthetic year 3 sensor readings.
-
-    Args:
-        monkeypatch: Pytest fixture used to replace database operations.
-
-    Returns:
-        A Polars DataFrame containing synthetic year 3 readings.
-    """
-    rows = (
-        make_day(YEAR3_START)
-        + make_day(YEAR3_START + timedelta(days=1), temperature=None)
-        + make_day(YEAR3_END - timedelta(days=1))
-    )
-
-    df = (
-        pl.DataFrame(rows)
-        .with_columns(pl.col("machine_id", "operating_mode").cast(pl.Categorical))
-        .sort("timestamp", "machine_id")
-    )
-
-    # Mock the PostgreSQL connection.
-    mock_connection = MagicMock()
-
-    monkeypatch.setattr(
-        chunk_sender.engine,
-        "connect",
-        lambda: mock_connection,
-    )
-
-    # Mock database retrieval with synthetic sensor readings.
-    monkeypatch.setattr(
-        chunk_sender.pl,
-        "read_database",
-        lambda query, connection: df,
-    )
-
-    return df
 
 
 def make_day(day: datetime, temperature: float | None = 50.0) -> list[dict]:
@@ -89,6 +40,24 @@ def make_day(day: datetime, temperature: float | None = 50.0) -> list[dict]:
         for m in MACHINES
         for h in range(24)
     ]
+
+
+@pytest.fixture
+def dataset(tmp_path, monkeypatch):
+    """Write a parquet with days before, inside and after year 3 and point the script at it."""
+    rows = (
+        make_day(START)  # year 1, must be excluded
+        + make_day(YEAR3_START - timedelta(days=1))  # last day of year 2, excluded
+        + make_day(YEAR3_START)  # first day of year 3
+        + make_day(YEAR3_START + timedelta(days=1), temperature=None)  # year 3, missing temps
+        + make_day(YEAR3_END - timedelta(days=1))  # last day of year 3
+        + make_day(YEAR3_END)  # first day of year 4, excluded
+    )
+    df = pl.DataFrame(rows).with_columns(pl.col("machine_id", "operating_mode").cast(pl.Categorical))
+    path = tmp_path / "data.parquet"
+    df.write_parquet(path)
+    monkeypatch.setattr(chunk_sender, "DATA_PATH", path)
+    return path
 
 
 def run_main(monkeypatch, *args: str) -> list[float]:
@@ -241,7 +210,7 @@ def server():
             self.send_response(state["status"])
             self.end_headers()
 
-        def log_message(self, format: str, *args):
+        def log_message(self, *args):
             pass
 
     httpd = HTTPServer(("127.0.0.1", 0), Handler)

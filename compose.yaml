@@ -80,11 +80,9 @@ services:
       context: .
       target: replay
     profiles: [demo]
-    environment:
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+    volumes:
+      - ./predictive_maintenance_data.parquet:/app/predictive_maintenance_data.parquet:ro
     depends_on:
-      db:
-        condition: service_healthy
       validation-service:
         condition: service_healthy
     init: true
