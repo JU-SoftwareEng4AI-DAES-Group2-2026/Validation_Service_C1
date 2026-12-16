@@ -8,6 +8,7 @@ from validation_service_c1.c2_schema import (
     DriftChunk,
     build_c2_requests,
 )
+from validation_service_c1.corrupted_measurements import detect_remove_and_impute
 from validation_service_c1.db.database_connection import SessionLocal
 from validation_service_c1.db.db_processed_readings import (
     map_processed_readings,
@@ -15,10 +16,7 @@ from validation_service_c1.db.db_processed_readings import (
 from validation_service_c1.db.save_processed_readings import (
     save_processed_readings,
 )
-from validation_service_c1.detect_and_impute import (
-    SENSOR_DATA,
-    detect_and_impute,
-)
+from validation_service_c1.detect_and_impute import SENSOR_DATA
 from validation_service_c1.schema import SensorBatch
 
 # Explicit schema so a sensor that is entirely null in a chunk still becomes
@@ -60,11 +58,11 @@ def receive_chunk(batch: SensorBatch, request: Request) -> dict:
 
     model_version = "no model used"
 
-    # M2 detect and impute on the imported record
+    # M2: null corrupted (spike/frozen) readings, then impute all gaps
     try:
         rows = [record.model_dump() for record in batch.records]
         df = pl.DataFrame(rows, schema=CHUNK_SCHEMA)
-        final_data_frame = detect_and_impute(df)  # M2
+        final_data_frame = detect_remove_and_impute(df)  # M2
 
     except Exception as exc:
         # FAILURE 2 (500): the data was valid, but processing it crashed.

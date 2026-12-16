@@ -16,15 +16,16 @@ client = TestClient(app)
 
 
 def make_record(hour=0, **overrides):
+    # Readings vary a little by hour: 3+ identical values in a row count as frozen.
     record = {
         "timestamp": f"2014-01-14T{hour:02d}:00:00",
         "machine_id": "M001",
         "operating_mode": "NORMAL",
-        "temperature": 70.0,
-        "vibration": 0.3,
-        "pressure": 5.0,
-        "rpm": 1500.0,
-        "power": 12.0,
+        "temperature": 70.0 + hour * 0.1,
+        "vibration": 0.3 + hour * 0.01,
+        "pressure": 5.0 + hour * 0.01,
+        "rpm": 1500.0 + hour,
+        "power": 12.0 + hour * 0.1,
     }
     record.update(overrides)
     return record
@@ -74,3 +75,36 @@ def test_without_a_model_c2_is_told_no_model_was_used(monkeypatch, forwarder):
     assert "unusual_operating_condition" not in response.json()["records"][0]
     (chunk,) = forwarder.submitted
     assert chunk.model_version == "no model used"
+
+
+def test_spikes_frozen_and_missing_readings_are_imputed_and_flagged(monkeypatch, forwarder):
+    model = load_bundled()
+    monkeypatch.setattr(app.state, "model", model, raising=False)
+    temperatures = [70.0, 1070.0, 71.0, None, 69.0, 72.0]
+    # Near 5.0, so 5.0 is only the dataset's frozen value and not also a spike.
+    vibrations = [4.0, 4.1, 4.2, 4.3, 5.0, 4.4]
+    records = [
+        make_record(hour, temperature=t, vibration=v)
+        for hour, (t, v) in enumerate(zip(temperatures, vibrations, strict=True))
+    ]
+
+    response = client.post("/v1/chunks", json={"records": records})
+
+    assert response.status_code == 200
+    out = response.json()["records"]
+    issues = [[(f["sensor"], f["issue"], f["original_value"]) for f in r["quality_flags"]] for r in out]
+    assert issues == [
+        [],
+        [("temperature", "sensor_spike", 1070.0)],
+        [],
+        [("temperature", "missing_value", None)],
+        [("vibration", "sensor_frozen", 5.0)],
+        [],
+    ]
+    assert out[1]["temperature"] < 100
+    assert out[4]["vibration"] != 5.0
+    labels = [r["unusual_operating_condition"] for r in out]
+    assert [label is None for label in labels] == [False, True, False, True, True, False]
+
+    (chunk,) = forwarder.submitted
+    assert [r.unusual_operating_condition for r in chunk.readings] == labels

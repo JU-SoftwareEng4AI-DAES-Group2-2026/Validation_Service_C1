@@ -15,3 +15,10 @@
 - Worked on M4 to "finish" our model
 - Worked on N3 to have model versioning
 - Attended group meeting
+# 50. KW 07.12 - 13.12
+- Attended sprint review presentation and helped plan it
+- Finished work on the MLflow implementation
+- Worked on allowing the model to be used in the pipeline
+# 51. KW 14.12 - 20.12
+- Finished work on implementing an outlier detection model on the data
+- Fixed some buggs within the same branch
