@@ -1,3 +1,5 @@
+import logging
+
 from sqlalchemy import update
 from sqlalchemy.dialects.postgresql import insert
 
@@ -5,6 +7,9 @@ from validation_service_c1.c2_schema import DriftChunk
 from validation_service_c1.db.database_connection import SessionLocal
 from validation_service_c1.db.database_schema import ProcessedReading
 from validation_service_c1.db.db_processed_readings import normalise_timestamp
+
+
+logger = logging.getLogger(__name__)
 
 
 def save_processed_readings(
@@ -16,6 +21,8 @@ def save_processed_readings(
     Existing readings with the same machine ID, timestamp and model
     version are ignored to prevent duplicate records.
 
+    If the database is not configured, persistence is skipped.
+
     Args:
         readings: List of mapped ProcessedReading database objects.
 
@@ -23,9 +30,17 @@ def save_processed_readings(
         None.
 
     Raises:
-        SQLAlchemyError: If the database operation fails.
+        SQLAlchemyError: If the configured database operation fails.
     """
     if not readings:
+        return
+
+    # Skip persistence when the database is not configured.
+    if SessionLocal is None:
+        logger.warning(
+            "Database is not configured. Skipping persistence of %s processed readings.",
+            len(readings),
+        )
         return
 
     rows = [
@@ -65,12 +80,26 @@ def mark_readings_as_delivered(chunk: DriftChunk) -> None:
     Updates only the processed readings included in the chunk
     successfully delivered to C2.
 
+    If the database is not configured, the delivery status update
+    is skipped.
+
     Args:
         chunk: The chunk successfully delivered to C2.
 
     Returns:
         None.
+
+    Raises:
+        SQLAlchemyError: If the configured database operation fails.
     """
+    # Skip the delivery status update when no database is configured.
+    if SessionLocal is None:
+        logger.warning(
+            "Database is not configured. Skipping delivery status update for chunk %s.",
+            chunk.chunk_id,
+        )
+        return
+
     timestamps = [normalise_timestamp(reading.timestamp) for reading in chunk.readings]
 
     statement = (

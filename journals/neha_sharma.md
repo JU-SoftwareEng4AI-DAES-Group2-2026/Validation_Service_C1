@@ -13,3 +13,9 @@
 - Explored data drift and concept drift in the context of our predictive maintenance system.
 - Worked on implementing a POST endpoint to receive sensor data chunks from the chunk sender, validate the incoming data, and forward it to M2 for missing value imputation.
 - Prepared for the first sprint review by reviewing Business objectives ,functional and non-functional requirements, assumptions, risks, and mitigation strategies.
+# 49.
+- Had a team meeting to discuss the progress of the project and the tasks to be completed in the next sprint.
+- Worked on implementing the get request to fetch reports.
+- Worked on database implementation.
+- Had a team meeting for sprint review 2.
+

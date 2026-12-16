@@ -77,7 +77,7 @@ async def validation_error_handler(request: Request, exc: RequestValidationError
 
 
 @app.post("/v1/chunks")
-async def receive_chunk(batch: SensorBatch, request: Request) -> dict:
+def receive_chunk(batch: SensorBatch, request: Request) -> dict:
     """F1: accept a chunk, validate it, pass it to M2 to impute missing values.
 
     1. FastAPI validates the body against SensorBatch (failure -> 422 above).

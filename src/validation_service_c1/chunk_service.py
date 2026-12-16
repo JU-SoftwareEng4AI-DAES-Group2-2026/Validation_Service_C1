@@ -8,6 +8,7 @@ from validation_service_c1.c2_schema import (
     DriftChunk,
     build_c2_requests,
 )
+from validation_service_c1.db.database_connection import SessionLocal
 from validation_service_c1.db.db_processed_readings import (
     map_processed_readings,
 )
@@ -113,42 +114,42 @@ def receive_chunk(batch: SensorBatch, request: Request) -> dict:
         # Processed readings must still be stored if payload building fails.
         logger.exception("C2 payload build failed (stage: payload build)")
 
-    # F5: Map and store all processed readings in PostgreSQL.
-    try:
-        processed_readings = map_processed_readings(final_data_frame, chunks)
+    # F5: Store processed readings only when the database is configured.
+    if SessionLocal is not None:
+        try:
+            processed_readings = map_processed_readings(final_data_frame, chunks)
 
-        save_processed_readings(processed_readings)
+            save_processed_readings(processed_readings)
 
-        logger.info(
-            "Database persistence completed for %s processed readings",
-            len(processed_readings),
-        )
+            logger.info(
+                "Database persistence completed for %s processed readings",
+                len(processed_readings),
+            )
 
-    except SQLAlchemyError as exc:
-        logger.exception("Failed to store processed readings")
+        except SQLAlchemyError:
+            # A database failure must not interrupt the predictive
+            # maintenance pipeline. Log the failure and continue
+            # forwarding the processed readings to C2.
+            logger.exception("Failed to store processed readings in PostgreSQL. Continuing with forwarding to C2.")
 
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail={
-                "status": "failed",
-                "stage": "database persistence (F5)",
-                "message": "Processed readings could not be stored.",
-            },
-        ) from exc
+        except Exception as exc:
+            logger.exception("Failed to map processed readings")
 
-    except Exception as exc:
-        logger.exception("Failed to map processed readings")
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail={
+                    "status": "failed",
+                    "stage": "database mapping (F5)",
+                    "message": "Processed readings could not be mapped.",
+                },
+            ) from exc
 
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail={
-                "status": "failed",
-                "stage": "database mapping (F5)",
-                "message": "Processed readings could not be mapped.",
-            },
-        ) from exc
+    else:
+        # Allow C1 to continue processing when no database is configured.
+        logger.warning("Database is not configured. Skipping persistence of processed readings.")
 
-    # Forward to C2 only after successful database persistence.
+    # Forward to C2 after successful persistence, or when
+    # database persistence is disabled.
     send_to_c2(chunks, request)
 
     return {

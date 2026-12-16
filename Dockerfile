@@ -40,6 +40,7 @@ CMD ["uvicorn", "validation_service_c1.api:app", "--host", "0.0.0.0", "--port", 
 FROM runtime AS replay
 COPY tools/ ./tools/
 
+
 ENTRYPOINT ["python", "tools/chunk_sender.py"]
 CMD ["--url", "http://validation-service:8000/v1/chunks"]
 

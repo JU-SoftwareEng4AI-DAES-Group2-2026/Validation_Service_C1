@@ -1,7 +1,7 @@
 import polars as pl
 from sqlalchemy import text
 
-from validation_service_c1.db.database_connection import engine
+from validation_service_c1.db.database_connection import get_engine
 
 
 def load_training_data() -> pl.DataFrame:
@@ -33,7 +33,7 @@ def load_training_data() -> pl.DataFrame:
         ORDER BY timestamp, machine_id
     """)
 
-    with engine.connect() as connection:
+    with get_engine().connect() as connection:
         df = pl.read_database(
             query=query,
             connection=connection,
