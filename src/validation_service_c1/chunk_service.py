@@ -8,6 +8,7 @@ from validation_service_c1.c2_schema import (
     DriftChunk,
     build_c2_requests,
 )
+from validation_service_c1.corrupted_measurements import detect_remove_and_impute
 from validation_service_c1.db.database_connection import SessionLocal
 from validation_service_c1.db.db_processed_readings import (
     map_processed_readings,
@@ -15,10 +16,7 @@ from validation_service_c1.db.db_processed_readings import (
 from validation_service_c1.db.save_processed_readings import (
     save_processed_readings,
 )
-from validation_service_c1.detect_and_impute import (
-    SENSOR_DATA,
-    detect_and_impute,
-)
+from validation_service_c1.detect_and_impute import SENSOR_DATA
 from validation_service_c1.schema import SensorBatch
 
 # Explicit schema so a sensor that is entirely null in a chunk still becomes
@@ -57,10 +55,14 @@ def send_to_c2(chunks: list[DriftChunk], request: Request) -> None:
 
 
 def receive_chunk(batch: SensorBatch, request: Request) -> dict:
+
+    model_version = "no model used"
+
+    # M2: null corrupted (spike/frozen) readings, then impute all gaps
     try:
         rows = [record.model_dump() for record in batch.records]
         df = pl.DataFrame(rows, schema=CHUNK_SCHEMA)
-        imputed = detect_and_impute(df)  # M2
+        final_data_frame = detect_remove_and_impute(df)  # M2
 
     except Exception as exc:
         # FAILURE 2 (500): the data was valid, but processing it crashed.
@@ -75,15 +77,36 @@ def receive_chunk(batch: SensorBatch, request: Request) -> dict:
                 "error": f"{type(exc).__name__}: {exc}",
             },
         ) from exc
-
     # SUCCESS: validated and imputed.
-    still_null = imputed.select(SENSOR_DATA).null_count().row(0, named=True)
+
+    # M7: Predict the model on the final_data_frame
+    try:
+        model = getattr(request.app.state, "model", None)
+        if model is not None:
+            final_data_frame = model.detector.detect(final_data_frame)
+            model_version = f"{model.name}-v{model.version}"
+        else:
+            logger.warning("No unusual-condition model loaded; C2 labels are placeholders")
+    except Exception as exc:
+        # FAILURE 3 (500): the model failed to predict on the data
+        logger.exception("Model failed to predict")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={
+                "status": "failed",
+                "stage": "model prediction (M7)",
+                "message": ("The model failed to predict on the data"),
+                "error": f"{type(exc).__name__}: {exc}",
+            },
+        ) from exc
+
+    still_null = final_data_frame.select(SENSOR_DATA).null_count().row(0, named=True)
 
     # Prepare C2 payloads.
     chunks: list[DriftChunk] = []
 
     try:
-        chunks = build_c2_requests(imputed)
+        chunks = build_c2_requests(final_data_frame, model_version=model_version)
 
     except Exception:
         # Processed readings must still be stored if payload building fails.
@@ -92,7 +115,7 @@ def receive_chunk(batch: SensorBatch, request: Request) -> dict:
     # F5: Store processed readings only when the database is configured.
     if SessionLocal is not None:
         try:
-            processed_readings = map_processed_readings(imputed, chunks)
+            processed_readings = map_processed_readings(final_data_frame, chunks)
 
             save_processed_readings(processed_readings)
 
@@ -134,9 +157,9 @@ def receive_chunk(batch: SensorBatch, request: Request) -> dict:
         "machines": sorted({r.machine_id for r in batch.records}),
         # Number of values M2 filled in per sensor.
         "imputed_per_sensor": {
-            sensor: int(imputed[f"{sensor}_imputed"].sum()) - still_null[sensor] for sensor in SENSOR_DATA
+            sensor: int(final_data_frame[f"{sensor}_imputed"].sum()) - still_null[sensor] for sensor in SENSOR_DATA
         },
         # Gaps M2 could not fill.
         "still_null": still_null,
-        "records": imputed.to_dicts(),
+        "records": final_data_frame.to_dicts(),
     }
