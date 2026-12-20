@@ -3,7 +3,7 @@ from datetime import datetime
 import polars as pl
 from sqlalchemy import text
 
-from validation_service_c1.db.database_connection import engine
+from validation_service_c1.db.database_connection import get_engine
 
 
 def export_unusual_readings(
@@ -54,7 +54,7 @@ def export_unusual_readings(
         ORDER BY s.timestamp, s.machine_id, p.model_version
     """)
 
-    with engine.connect() as connection:
+    with get_engine().connect() as connection:
         df = pl.read_database(
             query=query,
             connection=connection,

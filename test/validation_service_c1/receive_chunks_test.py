@@ -127,7 +127,7 @@ def m2_must_not_run(monkeypatch):
     def boom(df):
         raise AssertionError("M2 was called for an invalid chunk")
 
-    monkeypatch.setattr(chunk_service, "detect_and_impute", boom)
+    monkeypatch.setattr(chunk_service, "detect_remove_and_impute", boom)
 
 
 def test_bad_operating_mode_is_rejected_with_location(m2_must_not_run):
@@ -223,7 +223,7 @@ def test_m2_crash_returns_500_with_description(monkeypatch):
     def boom(df):
         raise RuntimeError("imputer exploded")
 
-    monkeypatch.setattr(chunk_service, "detect_and_impute", boom)
+    monkeypatch.setattr(chunk_service, "detect_remove_and_impute", boom)
     response = post([make_record(0)])
     detail = response.json()["detail"]
 

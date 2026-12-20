@@ -8,6 +8,7 @@ For writing new migrations use the alembic CLI from the repository root; see db/
 """
 
 import logging
+import os
 
 from alembic import command
 from alembic.config import Config
@@ -45,4 +46,8 @@ def downgrade(revision: str, url: str | None = None, connection: Connection | No
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(levelname)s [%(name)s] %(message)s")
-    upgrade()
+    # The database is optional: without DATABASE_URL, C1 runs without persistence.
+    if os.getenv("DATABASE_URL"):
+        upgrade()
+    else:
+        logging.getLogger(__name__).warning("DATABASE_URL is not set; skipping migrations.")

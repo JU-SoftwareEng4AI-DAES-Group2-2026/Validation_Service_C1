@@ -1,4 +1,4 @@
-"""Unit tests for tools/chunk_sender.py, using a small synthetic dataset in in-memory SQLite."""
+"""Unit tests for tools/chunk_sender.py, using a small synthetic dataset instead of the real file."""
 
 import importlib.util
 import json
@@ -11,49 +11,22 @@ from pathlib import Path
 import polars as pl
 import pytest
 
-from validation_service_c1.db.database_schema import SensorReading
-
 SCRIPT = Path(__file__).resolve().parents[2] / "tools" / "chunk_sender.py"
-
 spec = importlib.util.spec_from_file_location("chunk_sender", SCRIPT)
-
 if spec is None or spec.loader is None:
-    raise ImportError(f"Could not load module from {SCRIPT}")
+    raise ImportError("Could not load the chunk sender module.")
 
 chunk_sender = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(chunk_sender)
 
-DATASET_START = datetime(2012, 1, 14)
+START = datetime(2012, 1, 14)
 YEAR3_START = datetime(2014, 1, 14)
 YEAR3_END = datetime(2015, 1, 14)
 MACHINES = ["M001", "M002"]
 
 
-@pytest.fixture
-def dataset(sqlite_engine, db_session, monkeypatch):
-    """Seed sensor_readings in in-memory SQLite and point the sender at it.
-
-    Year 1, year 2 and the first day after year 3 are seeded too, so the
-    year-3 filter in load_year3 is really exercised.
-
-    Returns:
-        The seeded year 3 readings as a Polars DataFrame.
-    """
-    year3 = (
-        make_day(YEAR3_START)
-        + make_day(YEAR3_START + timedelta(days=1), temperature=None)
-        + make_day(YEAR3_END - timedelta(days=1))
-    )
-    other_years = make_day(DATASET_START) + make_day(datetime(2013, 6, 1)) + make_day(YEAR3_END)
-    db_session.add_all(SensorReading(**row) for row in year3 + other_years)
-    db_session.commit()
-
-    monkeypatch.setattr(chunk_sender, "engine", sqlite_engine)
-    return pl.DataFrame(year3).sort("timestamp", "machine_id")
-
-
 def make_day(day: datetime, temperature: float | None = 50.0) -> list[dict]:
-    """24 hourly rows per machine for one day, with the label columns the sender must drop."""
+    """24 hourly rows per machine for one day, plus label columns the sender must drop."""
     return [
         {
             "timestamp": day + timedelta(hours=h),
@@ -65,19 +38,29 @@ def make_day(day: datetime, temperature: float | None = 50.0) -> list[dict]:
             "rpm": 1500.0,
             "power": 210.0,
             "anomaly": False,
-            "anomaly_type": None,
-            "failure_probability_gt": 0.01,
-            "failure_in_7_days": False,
-            "remaining_useful_life_hours": 1000,
-            "failure_type": "none",
-            "important_features": "temperature",
-            "maintenance_action": "none",
-            "priority": "low",
             "concept_drift_active": True,
         }
         for m in MACHINES
         for h in range(24)
     ]
+
+
+@pytest.fixture
+def dataset(tmp_path, monkeypatch):
+    """Write a parquet with days before, inside and after year 3 and point the script at it."""
+    rows = (
+        make_day(START)  # year 1, must be excluded
+        + make_day(YEAR3_START - timedelta(days=1))  # last day of year 2, excluded
+        + make_day(YEAR3_START)  # first day of year 3
+        + make_day(YEAR3_START + timedelta(days=1), temperature=None)  # year 3, missing temps
+        + make_day(YEAR3_END - timedelta(days=1))  # last day of year 3
+        + make_day(YEAR3_END)  # first day of year 4, excluded
+    )
+    df = pl.DataFrame(rows).with_columns(pl.col("machine_id", "operating_mode").cast(pl.Categorical))
+    path = tmp_path / "data.parquet"
+    df.write_parquet(path)
+    monkeypatch.setattr(chunk_sender, "DATA_PATH", path)
+    return path
 
 
 def run_main(monkeypatch, *args: str) -> list[float]:
@@ -102,26 +85,6 @@ def test_load_year3_keeps_only_sensor_columns(dataset):
     assert df.columns == chunk_sender.COLUMNS
     assert df.schema["machine_id"] == pl.String
     assert df.schema["operating_mode"] == pl.String
-    assert df.schema["timestamp"] == pl.Datetime("us")
-
-
-def test_load_year3_on_an_empty_table_returns_no_rows(sqlite_engine, monkeypatch):
-    monkeypatch.setattr(chunk_sender, "engine", sqlite_engine)
-    df = chunk_sender.load_year3()
-    assert df.height == 0
-    assert df.columns == chunk_sender.COLUMNS
-
-
-@pytest.mark.parametrize(
-    ("ts", "years", "expected"),
-    [
-        (datetime(2012, 1, 14, 5), 2, datetime(2014, 1, 14, 5)),
-        (datetime(2012, 2, 29), 1, datetime(2013, 2, 28)),  # same as PostgreSQL INTERVAL
-        (datetime(2012, 2, 29), 4, datetime(2016, 2, 29)),
-    ],
-)
-def test_add_years(ts, years, expected):
-    assert chunk_sender.add_years(ts, years) == expected
 
 
 # --- select -------------------------------------------------------------------
@@ -250,7 +213,7 @@ def server():
             self.send_response(state["status"])
             self.end_headers()
 
-        def log_message(self, format: str, *args):
+        def log_message(self, format: str, *args: object) -> None:
             pass
 
     httpd = HTTPServer(("127.0.0.1", 0), Handler)

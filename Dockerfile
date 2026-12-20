@@ -42,6 +42,7 @@ CMD ["sh", "-c", "python -m validation_service_c1.db.migrate && exec uvicorn val
 FROM runtime AS replay
 COPY tools/ ./tools/
 
+
 ENTRYPOINT ["python", "tools/chunk_sender.py"]
 CMD ["--url", "http://validation-service:8000/v1/chunks"]
 

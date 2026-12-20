@@ -36,7 +36,7 @@ jobs:
       - uses: actions/checkout@v6.1.0
         with:
           lfs: true
-      # PostgreSQL is only needed for seeding and the replay smoke test.
+      # PostgreSQL is only needed for the Compose smoke test.
       - name: Start PostgreSQL
         run: docker compose up -d --wait db
       - name: Run tests in the Linux image
@@ -44,25 +44,19 @@ jobs:
           docker build --target test --tag validation-service-tests .
           # Tests use in-memory SQLite, so they need neither the network nor DATABASE_URL.
           docker run --rm validation-service-tests
-      # Create the tables with the Alembic migrations and seed the dataset for replay testing.
-      - name: Migrate and seed PostgreSQL
+      # Create the tables with the Alembic migrations.
+      - name: Migrate PostgreSQL
         run: |
           docker run --rm \
             --network validation-service-c1_default \
             -e DATABASE_URL \
             validation-service-tests \
             python -m validation_service_c1.db.migrate
-
-          docker run --rm \
-            --network validation-service-c1_default \
-            -e DATABASE_URL \
-            -v "$PWD/predictive_maintenance_data.parquet:/app/predictive_maintenance_data.parquet:ro" \
-            validation-service-tests \
-            python src/scripts/seed_db.py
       - name: Start C1 with Compose
         run: docker compose up --build --wait --wait-timeout 120
       - name: Check the container API and imputation pipeline
         run: docker compose exec -T validation-service python tools/docker_smoke_test.py
+      # Replay sensor readings from the mounted Parquet dataset.
       - name: Replay one day across the Compose network
         run: |
           docker compose build chunk-sender

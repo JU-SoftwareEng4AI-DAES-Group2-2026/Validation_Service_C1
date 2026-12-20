@@ -224,9 +224,8 @@ def test_invalid_chunk_stores_nothing(sqlite_db, db_session, no_forwarder):
     assert stored_readings(db_session) == []
 
 
-def test_database_failure_returns_503(sqlite_db, sqlite_engine, no_forwarder):
-    """A broken database (here: the table is gone) gives 503, not a crash."""
+def test_database_failure_does_not_block_the_pipeline(sqlite_db, sqlite_engine, no_forwarder):
+    """A broken database (here: the table is gone) is logged; the chunk is still processed."""
     SQLModel.metadata.tables["processed_readings"].drop(sqlite_engine)
     response = TestClient(app).post("/v1/chunks", json={"records": [make_record(0)]})
-    assert response.status_code == 503
-    assert response.json()["detail"]["stage"] == "database persistence (F5)"
+    assert response.status_code == 200

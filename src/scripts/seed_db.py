@@ -6,7 +6,7 @@ import polars as pl
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 
-from validation_service_c1.db.database_connection import engine
+from validation_service_c1.db.database_connection import get_engine
 from validation_service_c1.db.database_schema import SensorReading
 
 DATASET_PATH = Path(__file__).resolve().parents[2] / "predictive_maintenance_data.parquet"
@@ -34,7 +34,7 @@ def seed_database() -> None:
 
     statement = insert(SensorReading).on_conflict_do_nothing(index_elements=["machine_id", "timestamp"])
 
-    with engine.begin() as connection:
+    with get_engine().begin() as connection:
         for batch in df.iter_slices(n_rows=BATCH_SIZE):
             connection.execute(statement, batch.to_dicts())
 
