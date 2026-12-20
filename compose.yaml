@@ -3,7 +3,7 @@ name: validation-service-c1
 services:
   # PostgreSQL database for original and processed sensor readings.
   db:
-    image: postgres:17
+    image: docker.io/library/postgres:17
     environment:
       POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is required}
       POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
@@ -45,7 +45,7 @@ services:
     init: true
     restart: unless-stopped
 
-  
+
   # Model registry (N3). Runs and registered models live in SQLite, model files
   # under /mlflow/artifacts; both are kept in the mlflow-data volume.
   mlflow:

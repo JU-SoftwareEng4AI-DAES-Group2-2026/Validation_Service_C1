@@ -9,7 +9,6 @@ from sqlalchemy.dialects.postgresql import insert
 from validation_service_c1.db.database_connection import get_engine
 from validation_service_c1.db.database_schema import SensorReading
 
-
 DATASET_PATH = Path(__file__).resolve().parents[2] / "predictive_maintenance_data.parquet"
 
 BATCH_SIZE = 5000

@@ -22,6 +22,7 @@ dependencies = [
     "pydantic>=2.14.3",
     "scikit-learn>=1.9.1",
     "sqlalchemy>=2.1.9",
+    "sqlmodel>=0.0.50",
     "uvicorn>=0.54.0",
 ]
 

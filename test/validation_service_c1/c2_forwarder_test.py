@@ -18,7 +18,8 @@ import pytest
 from validation_service_c1.c2_forwarder import C2Forwarder
 from validation_service_c1.c2_schema import DataDrift, DriftChunk, Reading
 
-pytestmark = pytest.mark.usefixtures("mock_database_delivery_status")
+# A delivered chunk is marked in the database; that update goes to in-memory SQLite.
+pytestmark = pytest.mark.usefixtures("sqlite_db")
 
 BASE_URL = "http://c2.test"
 ENDPOINT = f"{BASE_URL}/api/v1/data"

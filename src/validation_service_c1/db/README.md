@@ -9,15 +9,38 @@ docker compose ps
 
 PostgreSQL uses a persistent Docker volume named postgres_data to retain data across container restarts.
 
-2. Create Database Tables :
+2. Create Database Tables (Alembic migrations)
 
-Initialise the database schema:
+The tables are defined as SQLModel models in database_schema.py. Alembic migrations in db/migrations/versions/ create and change them.
 
-uv run --env-file .env python -m validation_service_c1.db.create_tables
+Bring the database up to date:
 
-This creates the sensor_readings and processed_readings tables using the SQLAlchemy models defined in database_schema.py.
+uv run --env-file .env python -m validation_service_c1.db.migrate
 
-The command creates missing tables without deleting existing data. Changes to existing table structures require separate schema updates.
+The command applies every migration the database does not have yet and records the current revision in the alembic_version table. Running it again changes nothing. The C1 container runs it on every start, before uvicorn, in Compose and on Azure.
+
+A database created earlier with the old create_tables.py already has the tables, so the first migration would fail with "table already exists". Mark it as migrated once instead:
+
+uv run --env-file .env alembic stamp head
+
+Changing a model:
+
+1. Edit the model in database_schema.py.
+2. Generate a migration from the difference between the models and the database:
+
+   uv run --env-file .env alembic revision --autogenerate -m "add column x"
+
+3. Read the generated file in db/migrations/versions/ and fix it. Autogenerate does not detect renames (it writes a drop plus an add), and server defaults are rendered for the database it ran against. Use sa.false() and sa.func.now() so they work on PostgreSQL and SQLite.
+4. Apply it: uv run --env-file .env alembic upgrade head
+
+Other useful commands (run from the repository root; alembic.ini reads DATABASE_URL):
+
+uv run --env-file .env alembic current             # revision of the database
+uv run --env-file .env alembic history             # all migrations
+uv run --env-file .env alembic downgrade -1        # undo the last migration
+uv run --env-file .env alembic upgrade head --sql  # print the SQL, run nothing
+
+test/validation_service_c1/migrations_test.py fails when a model changes without a migration, so CI catches a forgotten migration.
 
 3. Seed the Database
 
@@ -103,7 +126,7 @@ Process missing values and generate quality flags.
 
 Prepare the C2 payload.
 
-Map processed readings to SQLAlchemy database models.
+Map processed readings to SQLModel database models.
 
 Store processed readings in PostgreSQL.
 
@@ -174,32 +197,26 @@ uv run --env-file .env python -m validation_service_c1.db.export_flagged_reading
 
 10. Database Integration Tests
 
-Database integration tests use a separate PostgreSQL database to avoid modifying the development dataset.
+The tests do not need PostgreSQL. test/conftest.py points the service at a fresh in-memory SQLite database for every test, so no .env, test database or running container is required, locally or in CI.
 
-Create the test database:
+Run the database tests:
 
-docker compose exec db psql -U c1_service -d validation_c1 -c "CREATE DATABASE validation_c1_test;"
-
-Add the following environment variable to .env:
-
-TEST_DATABASE_URL=postgresql+psycopg://c1_service:your_password@127.0.0.1:5432/validation_c1_test
-
-Run the integration tests:
-
-uv run --env-file .env pytest test/validation_service_c1/database_integration_test.py -v
+uv run pytest test/validation_service_c1/database_integration_test.py -v
 
 The tests verify:
 
 Creation of both database tables.
 
-Insertion and retrieval of processed readings.
+Insertion and retrieval of sensor readings and processed readings.
 
-Storage of JSON quality flags.
+Storage of JSON quality flags (JSONB on PostgreSQL, JSON on SQLite).
 
-Retrieval using the composite primary key.
+Duplicate readings (same machine, timestamp and model version) are ignored.
 
-Storage of processing metadata and nullable unusual operating condition results.
+POST /v1/chunks stores every processed reading, and a database failure returns 503.
 
-Test transactions are rolled back after execution.
+Readings are marked delivered_to_c2 only for the chunk that reached C2.
 
+Each test starts with an empty database, so tests never affect each other.
 
+SQLite does not catch PostgreSQL-only problems (for example JSONB operators or Postgres-specific SQL). The container workflow still creates the tables and seeds real data in PostgreSQL before the replay smoke test.

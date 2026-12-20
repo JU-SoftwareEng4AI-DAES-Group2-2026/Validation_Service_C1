@@ -10,7 +10,7 @@ from validation_service_c1.api import app
 from validation_service_c1.c2_schema import DriftChunk
 from validation_service_c1.model_registry import load_bundled
 
-pytestmark = pytest.mark.usefixtures("mock_database_persistence")
+pytestmark = pytest.mark.usefixtures("sqlite_db")
 
 client = TestClient(app)
 
